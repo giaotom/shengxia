@@ -28,6 +28,7 @@ final class PluginCatalogTests: XCTestCase {
         }
         outcomes.sort { $0.name < $1.name }
         for outcome in outcomes {
+            print("shengxia-catalog \(outcome.detail)")
             XCTAssertFalse(PluginMessages.isJunk(outcome.shown), outcome.detail)
             XCTAssertTrue(PluginMessages.containsChinese(outcome.shown), outcome.detail)
             XCTAssertTrue(outcome.shown.contains(outcome.name), outcome.detail)

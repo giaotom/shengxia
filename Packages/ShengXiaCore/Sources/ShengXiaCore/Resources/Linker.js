@@ -99,7 +99,9 @@ function rewrite(src, st, resolve) {
   }
   if (st.type === "export-decl") {
     if (st.defaultExport) {
-      const rest = src.slice(st.keywordEnd, st.end);
+      // keywordEnd sits after "export", so the slice still contains the word default.
+      // Leaving it in produces "exports.default = default { ... }", which JavaScriptCore rejects.
+      const rest = src.slice(st.keywordEnd, st.end).replace(/^\s*default\b/, "");
       if (st.names[0] && st.names[0] !== "default") {
         return rest + "\nexports[" + JSON.stringify("default") + "] = " + st.names[0] + ";\n";
       }

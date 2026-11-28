@@ -149,6 +149,15 @@ final class PluginRuntimeTests: XCTestCase {
         let json = try await engine.call("search", json: #"{"query":"晴天","kind":"tracks","offset":0}"#)
         XCTAssertFalse(PluginMessages.isJunk(json))
         XCTAssertTrue(json.contains("晴天"))
+
+        let named = try makeEngine(files: [
+            "index.js": """
+            export default async function search() { return { tracks: [{ id: "2", name: "晴天" }] }; }
+            """
+        ], network: [])
+        let namedJSON = try await named.call("search", json: #"{"query":"晴天","kind":"tracks","offset":0}"#)
+        XCTAssertFalse(PluginMessages.isJunk(namedJSON))
+        XCTAssertTrue(namedJSON.contains("晴天"))
     }
 
     func testThrownUndefinedBecomesChinese() async throws {

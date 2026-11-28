@@ -52,7 +52,7 @@ GitHub 仓库会先找最新 Release 里的通用 zip（跳过带 darwin、windo
 
 另外还有 `fetch`、`Headers`（`get`、`forEach`、`getSetCookie`）、`Request`、`URL`、`URLSearchParams`、`TextEncoder`、`TextDecoder`、`atob`、`btoa`、`AbortController`、`queueMicrotask`、`setTimeout`、`setInterval`、`globalThis`、一个小的 `Buffer`。`Uint8Array` 和 `BigInt` 用引擎自带的。引擎自带这些对象时，用引擎自己的，不覆盖。
 
-函数可以写在命名导出上，也可以写在 `export default` 的对象上。声匣调用前会把默认对象里的 `search`、`stream`、`home` 等补到导出上。
+函数可以写在命名导出上，也可以写在 `export default` 的对象或函数上。打包时会去掉 `default` 关键字。声匣调用前会把默认对象里的 `search`、`stream`、`home` 等补到导出上。
 
 每次调用大约等 30 秒。一个插件抛错不会关掉另一个插件。超时之后，这只插件的下一次调用仍然可用。错误说明如果是空的，或者就是 `undefined`、`null`、`[object Object]`，界面上会改成带插件名字的中文，不会把这几个字原样显示。
 
