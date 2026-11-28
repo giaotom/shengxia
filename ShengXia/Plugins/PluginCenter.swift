@@ -308,7 +308,7 @@ final class PluginCenter: ObservableObject {
                 return
             }
             pages[record.id] = PluginSearchPage(tracks: tracks)
-            try await play(song, on: record)
+            try await play(song, on: record, queue: tracks)
         } catch {
             let text = Self.spoken(error, plugin: record.name)
             remember(record.id, error: text)
@@ -316,33 +316,83 @@ final class PluginCenter: ObservableObject {
         }
     }
 
-    func play(_ song: PluginSong, on record: PluginRecord) async throws {
-        do {
-            if let existing = library.tracks.first(where: { $0.sourceKey == Self.sourceKey(record, song) }) {
-                player.play(existing, in: library.tracks)
-                remember(record.id, error: nil)
-                return
+    func play(_ song: PluginSong, on record: PluginRecord, queue songs: [PluginSong]? = nil) async throws {
+        let list = (songs?.isEmpty == false) ? songs! : [song]
+        var tracks: [Track] = []
+        var covers: [UUID: String] = [:]
+        for item in list {
+            let key = Self.sourceKey(record, item)
+            if let existing = library.tracks.first(where: { $0.sourceKey == key }) {
+                tracks.append(existing)
+            } else {
+                let id = remoteID(key)
+                tracks.append(Track(
+                    id: id,
+                    title: item.name,
+                    artist: item.artist,
+                    sourceName: record.name,
+                    sourceURL: item.pageURL,
+                    relativePath: "",
+                    duration: item.duration,
+                    formatLabel: "",
+                    byteCount: 0,
+                    sourceKey: key
+                ))
+                if let cover = item.coverURL { covers[id] = cover }
             }
-            busy = "正在连接 \(song.name)…"
-            defer { busy = nil }
+        }
+        guard let start = tracks.first(where: { $0.sourceKey == Self.sourceKey(record, song) }) else {
+            throw PluginInstallError.message("没有这首")
+        }
+        let snapshot = covers
+        player.playRemote(tracks, start: start) { [weak self] track in
+            guard let self else { throw PluginInstallError.message("插件已经卸掉了") }
+            return try await self.resolve(track, covers: snapshot)
+        }
+    }
+
+    private var remoteIDs: [String: UUID] = [:]
+
+    private func remoteID(_ key: String) -> UUID {
+        if let id = remoteIDs[key] { return id }
+        let id = UUID()
+        remoteIDs[key] = id
+        return id
+    }
+
+    private func resolve(_ track: Track, covers: [UUID: String]) async throws -> RemoteAsset {
+        guard let key = track.sourceKey, key.hasPrefix("plugin:") else {
+            throw PluginInstallError.message("这首不是插件曲目")
+        }
+        let rest = key.dropFirst("plugin:".count)
+        guard let split = rest.firstIndex(of: ":") else {
+            throw PluginInstallError.message("这首没有插件编号")
+        }
+        let installID = String(rest[..<split])
+        let songID = String(rest[rest.index(after: split)...])
+        guard let record = records.first(where: { $0.id == installID }) else {
+            throw PluginInstallError.message("这只插件已经卸掉了")
+        }
+        do {
             let engine = try engine(for: record)
-            let stream = try await Self.stream(engine: engine, id: song.id, preferred: record.values["quality"])
+            let stream = try await Self.stream(engine: engine, id: songID, preferred: record.values["quality"])
             guard let url = URL(string: stream.url) else { throw PluginInstallError.message("播放地址打不开") }
-            let lyrics = await Self.lyrics(engine: engine, id: song.id)
-            player.playStream(
-                url: url,
-                headers: stream.headers,
-                title: song.name,
-                artist: song.artist,
-                sourceName: record.name,
-                format: stream.format,
-                lyrics: lyrics
-            )
+            let lyrics = await Self.lyrics(engine: engine, id: songID)
+            var artwork: UIImage?
+            if let cover = covers[track.id], let link = URL(string: cover) {
+                var request = URLRequest(url: link)
+                request.timeoutInterval = 12
+                if let (data, response) = try? await URLSession.shared.data(for: request),
+                   let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) {
+                    artwork = UIImage(data: data)
+                }
+            }
             remember(record.id, error: nil)
+            return RemoteAsset(url: url, headers: stream.headers, format: stream.format, lyrics: lyrics, artwork: artwork)
         } catch {
             let text = Self.spoken(error, plugin: record.name)
             remember(record.id, error: text)
-            throw error
+            throw PluginInstallError.message(text)
         }
     }
 

@@ -127,6 +127,7 @@ struct SettingsButton: View {
 
 struct CoverThumb: View {
     @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var player: PlayerModel
     let track: Track?
     var side: CGFloat
     var radius: CGFloat
@@ -145,14 +146,30 @@ struct CoverThumb: View {
         }
         .frame(width: side, height: side)
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-        .task(id: path) {
-            image = path.flatMap { UIImage(contentsOfFile: $0) }
-        }
+        .task(id: path) { refresh() }
+        .onChange(of: remoteIdentity) { _ in refresh() }
     }
 
     private var path: String? {
         guard let track else { return nil }
         return library.coverURL(for: track)?.path
+    }
+
+    private var remoteIdentity: Int {
+        guard let id = track?.id else { return 0 }
+        return player.artworks[id].map { ObjectIdentifier($0 as AnyObject).hashValue } ?? 0
+    }
+
+    private func refresh() {
+        if let path, let file = UIImage(contentsOfFile: path) {
+            image = file
+            return
+        }
+        if let id = track?.id, let remote = player.artworks[id] {
+            image = remote
+            return
+        }
+        image = nil
     }
 }
 

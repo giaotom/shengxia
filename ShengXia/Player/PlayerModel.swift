@@ -21,6 +21,7 @@ final class PlayerModel: ObservableObject {
     @Published var sleepDeadline: Date?
     @Published var sleepAfterCurrent = false
     @Published var lyricText: String?
+    @Published var artworks: [UUID: UIImage] = [:]
 
     private let library: LibraryStore
     private let settings: SettingsStore
@@ -30,6 +31,8 @@ final class PlayerModel: ObservableObject {
     private var lastNowPlayingUpdate = Date.distantPast
     private var transition: Task<Void, Never>?
     private var sleepTask: Task<Void, Never>?
+    private var streamed: [UUID: Track] = [:]
+    private var remoteResolver: (@MainActor (Track) async throws -> RemoteAsset)?
 
     init(library: LibraryStore, settings: SettingsStore) {
         self.library = library
@@ -37,7 +40,7 @@ final class PlayerModel: ObservableObject {
         rate = settings.playbackRate
     }
 
-    var upcomingTracks: [Track] { queue.upcoming.compactMap { library.track(id: $0) } }
+    var upcomingTracks: [Track] { queue.upcoming.compactMap { knownTrack($0) } }
 
     var abActive: Bool { loopA != nil }
 
@@ -64,19 +67,23 @@ final class PlayerModel: ObservableObject {
     }
 
     func noteLibrary(_ tracks: [Track]) {
-        let removed = updateQueue { $0.retain(Set(tracks.map(\.id))) }
+        let live = Set(tracks.map(\.id)).union(streamed.keys)
+        let removed = updateQueue { $0.retain(live) }
         if let current, let updated = tracks.first(where: { $0.id == current.id }) {
             self.current = updated
         }
         guard removed else { return }
-        if let id = queue.current, let track = tracks.first(where: { $0.id == id }) {
-            begin(track, fadeIn: false)
+        if let id = queue.current, let track = knownTrack(id) {
+            transitionTo(track)
         } else {
             halt()
         }
     }
 
     func play(_ track: Track, in context: [Track]) {
+        streamed = [:]
+        artworks = [:]
+        remoteResolver = nil
         activateSession()
         var ids = context.map(\.id)
         if !ids.contains(track.id) { ids.insert(track.id, at: 0) }
@@ -90,8 +97,12 @@ final class PlayerModel: ObservableObject {
 
     func toggle() {
         if current == nil {
-            if let id = queue.current ?? queue.items.first, let track = library.track(id: id) {
-                play(track, in: library.tracks)
+            if let id = queue.current ?? queue.items.first, let track = knownTrack(id) {
+                if track.relativePath.isEmpty {
+                    transitionTo(track)
+                } else {
+                    play(track, in: library.tracks)
+                }
             } else if let first = library.tracks.first {
                 play(first, in: library.tracks)
             }
@@ -130,7 +141,7 @@ final class PlayerModel: ObservableObject {
             return
         }
         updateQueue { $0.jump(to: index) }
-        guard let id = queue.current, let track = library.track(id: id) else { return }
+        guard let id = queue.current, let track = knownTrack(id) else { return }
         transitionTo(track)
     }
 
@@ -144,7 +155,7 @@ final class PlayerModel: ObservableObject {
             return
         }
         updateQueue { $0.jump(to: index) }
-        guard let id = queue.current, let track = library.track(id: id) else { return }
+        guard let id = queue.current, let track = knownTrack(id) else { return }
         transitionTo(track)
     }
 
@@ -247,49 +258,80 @@ final class PlayerModel: ObservableObject {
         queue = PlayQueue()
     }
 
+    func playRemote(
+        _ tracks: [Track],
+        start: Track,
+        resolver: @escaping @MainActor (Track) async throws -> RemoteAsset
+    ) {
+        remoteResolver = resolver
+        var next: [UUID: Track] = [:]
+        for track in tracks where track.relativePath.isEmpty {
+            next[track.id] = track
+        }
+        streamed = next
+        artworks = artworks.filter { next[$0.key] != nil }
+        activateSession()
+        updateQueue { $0.load(tracks.map(\.id), startAt: start.id, shuffle: shuffle) }
+        transitionTo(start)
+    }
+
+    private func knownTrack(_ id: UUID) -> Track? {
+        library.track(id: id) ?? streamed[id]
+    }
+
     private func transitionTo(_ track: Track) {
         transition?.cancel()
         transition = Task { @MainActor in
             if self.isPlaying { await self.ramp(to: 0, duration: 0.12) }
             if Task.isCancelled { return }
-            self.begin(track, fadeIn: true)
-            await self.ramp(to: 1, duration: 0.16)
+            if track.relativePath.isEmpty {
+                await self.beginRemote(track)
+            } else {
+                self.begin(track, fadeIn: true)
+                await self.ramp(to: 1, duration: 0.16)
+            }
         }
     }
 
-    func playStream(
-        url: URL,
-        headers: [String: String],
-        title: String,
-        artist: String,
-        sourceName: String,
-        format: String,
-        lyrics: String?
-    ) {
+    private func beginRemote(_ track: Track) async {
         activateSession()
-        let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
-        let item = AVPlayerItem(asset: asset)
-        current = Track(
-            title: title,
-            artist: artist,
-            sourceName: sourceName,
-            sourceURL: url.absoluteString,
-            relativePath: "",
-            duration: 0,
-            formatLabel: format,
-            byteCount: 0
-        )
-        duration = 0
+        let playing = streamed[track.id] ?? track
+        current = playing
+        duration = playing.duration
         currentTime = 0
         loopA = nil
         loopB = nil
-        lyricText = lyrics
+        lyricText = nil
         playbackError = nil
-        player.replaceCurrentItem(with: item)
-        player.volume = 1
-        player.playImmediately(atRate: rate)
-        isPlaying = true
         publishNowPlaying(force: true)
+        guard let remoteResolver else {
+            playbackError = "这首还没法连上。"
+            isPlaying = false
+            return
+        }
+        do {
+            let asset = try await remoteResolver(playing)
+            if Task.isCancelled { return }
+            var updated = streamed[playing.id] ?? playing
+            if !asset.format.isEmpty { updated.formatLabel = asset.format }
+            streamed[playing.id] = updated
+            current = updated
+            if let artwork = asset.artwork { artworks[playing.id] = artwork }
+            lyricText = asset.lyrics
+            let item = AVPlayerItem(asset: AVURLAsset(url: asset.url, options: ["AVURLAssetHTTPHeaderFieldsKey": asset.headers]))
+            player.replaceCurrentItem(with: item)
+            player.volume = 0
+            player.playImmediately(atRate: rate)
+            isPlaying = true
+            publishNowPlaying(force: true)
+            await ramp(to: 1, duration: 0.16)
+        } catch {
+            if Task.isCancelled { return }
+            let text = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            playbackError = PluginMessages.isJunk(text) ? "出错了，没有返回可以阅读的说明。" : text
+            isPlaying = false
+            publishNowPlaying(force: true)
+        }
     }
 
     private func lyricsBeside(_ track: Track) -> String? {
@@ -485,9 +527,21 @@ final class PlayerModel: ObservableObject {
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(rate) : 0
         ]
-        if let cover = library.coverURL(for: current), let image = UIImage(contentsOfFile: cover.path) {
+        if !current.sourceName.isEmpty {
+            info[MPMediaItemPropertyAlbumTitle] = current.sourceName
+        }
+        let image = artworks[current.id] ?? library.coverURL(for: current).flatMap { UIImage(contentsOfFile: $0.path) }
+        if let image {
             info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
+}
+
+struct RemoteAsset {
+    var url: URL
+    var headers: [String: String]
+    var format: String
+    var lyrics: String?
+    var artwork: UIImage?
 }

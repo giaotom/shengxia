@@ -202,9 +202,10 @@ struct PluginSearchView: View {
     }
 
     private func play(_ song: PluginSong, record: PluginRecord) {
+        let songs = plugins.pages[record.id]?.tracks ?? [song]
         Task {
             do {
-                try await plugins.play(song, on: record)
+                try await plugins.play(song, on: record, queue: songs)
                 shell.showPlayer = true
             } catch {
                 plugins.searchNotice = PluginCenter.spoken(error, plugin: record.name)
