@@ -26,6 +26,70 @@ struct PluginRecord: Codable, Equatable, Identifiable, Sendable {
     var settings: [PluginSettingField]
     var values: [String: String]
     var phrases: [String: String]
+    var lastError: String?
+
+    init(id: String, pluginID: String, name: String, version: String, author: String, repository: String, source: String, summary: String, license: String, enabled: Bool, entry: String, network: [String], settings: [PluginSettingField], values: [String: String], phrases: [String: String], lastError: String? = nil) {
+        self.id = id
+        self.pluginID = pluginID
+        self.name = name
+        self.version = version
+        self.author = author
+        self.repository = repository
+        self.source = source
+        self.summary = summary
+        self.license = license
+        self.enabled = enabled
+        self.entry = entry
+        self.network = network
+        self.settings = settings
+        self.values = values
+        self.phrases = phrases
+        self.lastError = lastError
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        pluginID = try container.decode(String.self, forKey: .pluginID)
+        name = try container.decode(String.self, forKey: .name)
+        version = try container.decode(String.self, forKey: .version)
+        author = try container.decode(String.self, forKey: .author)
+        repository = try container.decode(String.self, forKey: .repository)
+        source = try container.decode(String.self, forKey: .source)
+        summary = try container.decode(String.self, forKey: .summary)
+        license = try container.decode(String.self, forKey: .license)
+        enabled = try container.decode(Bool.self, forKey: .enabled)
+        entry = try container.decode(String.self, forKey: .entry)
+        network = try container.decode([String].self, forKey: .network)
+        settings = try container.decode([PluginSettingField].self, forKey: .settings)
+        values = try container.decode([String: String].self, forKey: .values)
+        phrases = try container.decode([String: String].self, forKey: .phrases)
+        lastError = try container.decodeIfPresent(String.self, forKey: .lastError)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(pluginID, forKey: .pluginID)
+        try container.encode(name, forKey: .name)
+        try container.encode(version, forKey: .version)
+        try container.encode(author, forKey: .author)
+        try container.encode(repository, forKey: .repository)
+        try container.encode(source, forKey: .source)
+        try container.encode(summary, forKey: .summary)
+        try container.encode(license, forKey: .license)
+        try container.encode(enabled, forKey: .enabled)
+        try container.encode(entry, forKey: .entry)
+        try container.encode(network, forKey: .network)
+        try container.encode(settings, forKey: .settings)
+        try container.encode(values, forKey: .values)
+        try container.encode(phrases, forKey: .phrases)
+        try container.encodeIfPresent(lastError, forKey: .lastError)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, pluginID, name, version, author, repository, source, summary, license, enabled, entry, network, settings, values, phrases, lastError
+    }
 }
 
 struct PluginSong: Identifiable, Equatable, Sendable {
@@ -75,6 +139,7 @@ final class PluginCenter: ObservableObject {
     @Published var notice: String?
     @Published var searchNotice: String?
     @Published var busy: String?
+    @Published var installProgress: Double?
     @Published var prompt: String?
     @Published var webJob: WebJob?
 
@@ -94,11 +159,27 @@ final class PluginCenter: ObservableObject {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         busy = "正在下载插件…"
-        defer { busy = nil }
+        installProgress = 0
+        defer {
+            busy = nil
+            installProgress = nil
+        }
         do {
-            let bundle = try await PluginFetcher.fetch(text)
+            let bundle = try await PluginFetcher.fetch(text) { [weak self] fraction in
+                Task { @MainActor in
+                    self?.installProgress = fraction
+                    self?.busy = fraction < 1 ? "正在下载插件…" : "正在装上…"
+                }
+            }
+            busy = "正在装上…"
+            installProgress = 1
+            let fresh = records.first {
+                $0.source == text || (bundle.repository.contains("/") && $0.repository == bundle.repository)
+            } == nil
             adopt(bundle, source: text)
-            notice = "已安装「\(bundle.manifest.name)」。新安装的插件是关的，打开开关后到底部「搜索」里搜。更新会保留原来的开关。"
+            notice = fresh
+                ? "已安装并打开「\(bundle.manifest.name)」。到底部「搜索」里搜。"
+                : "已更新「\(bundle.manifest.name)」。开关保持原样。"
         } catch {
             notice = Self.spoken(error, plugin: "")
         }
@@ -126,15 +207,45 @@ final class PluginCenter: ObservableObject {
 
     func update(_ record: PluginRecord) async {
         busy = "正在检查 \(record.name)…"
-        defer { busy = nil }
+        installProgress = 0
+        defer {
+            busy = nil
+            installProgress = nil
+        }
         do {
-            let bundle = try await PluginFetcher.fetch(record.source)
+            let bundle = try await PluginFetcher.fetch(record.source) { [weak self] fraction in
+                Task { @MainActor in
+                    self?.installProgress = fraction
+                    self?.busy = fraction < 1 ? "正在下载 \(record.name)…" : "正在装上…"
+                }
+            }
             let same = bundle.manifest.version == record.version
             adopt(bundle, source: record.source)
+            remember(record.id, error: nil)
             notice = same ? "「\(record.name)」已经是 \(record.version)。" : "「\(record.name)」更新到 \(bundle.manifest.version)。"
         } catch {
-            notice = Self.spoken(error, plugin: record.name)
+            let text = Self.spoken(error, plugin: record.name)
+            remember(record.id, error: text)
+            notice = text
         }
+    }
+
+    func test(_ record: PluginRecord) async {
+        busy = "正在试 \(record.name)…"
+        defer { busy = nil }
+        let (_, page) = await page(for: record, query: "晴天")
+        if page.tracks.isEmpty && page.playlists.isEmpty {
+            let text = page.message ?? PluginMessages.userFacing("没有结果。", plugin: record.name)
+            if text.contains("没有结果") {
+                remember(record.id, error: nil)
+            } else {
+                remember(record.id, error: text)
+            }
+            notice = text
+            return
+        }
+        remember(record.id, error: nil)
+        notice = "「\(record.name)」试搜「晴天」，有 \(page.tracks.count) 首。"
     }
 
     func setValue(_ id: String, key: String, value: String) {
@@ -168,6 +279,11 @@ final class PluginCenter: ObservableObject {
             }
             for await (id, page) in group {
                 pages[id] = page
+                if page.tracks.isEmpty && page.playlists.isEmpty, let message = page.message, !message.contains("没有结果") {
+                    remember(id, error: message)
+                } else if !page.tracks.isEmpty || !page.playlists.isEmpty {
+                    remember(id, error: nil)
+                }
             }
         }
     }
@@ -178,42 +294,56 @@ final class PluginCenter: ObservableObject {
         do {
             let engine = try engine(for: record)
             guard engine.exports().contains("home") else {
-                notice = PluginMessages.userFacing("没有首页。", plugin: record.name)
+                let text = PluginMessages.userFacing("没有首页。", plugin: record.name)
+                remember(record.id, error: text)
+                notice = text
                 return
             }
             let json = try await engine.call("home", timeout: 25)
             let tracks = PluginJSON.songs(in: json, key: "tracks")
             guard let song = tracks.first else {
-                pages[record.id] = PluginSearchPage(message: "首页没有可以直接播的曲目。")
+                let text = PluginMessages.userFacing("首页没有可以直接播的曲目。", plugin: record.name)
+                pages[record.id] = PluginSearchPage(message: text)
+                remember(record.id, error: text)
                 return
             }
             pages[record.id] = PluginSearchPage(tracks: tracks)
             try await play(song, on: record)
         } catch {
-            notice = Self.spoken(error, plugin: record.name)
+            let text = Self.spoken(error, plugin: record.name)
+            remember(record.id, error: text)
+            notice = text
         }
     }
 
     func play(_ song: PluginSong, on record: PluginRecord) async throws {
-        if let existing = library.tracks.first(where: { $0.sourceKey == Self.sourceKey(record, song) }) {
-            player.play(existing, in: library.tracks)
-            return
+        do {
+            if let existing = library.tracks.first(where: { $0.sourceKey == Self.sourceKey(record, song) }) {
+                player.play(existing, in: library.tracks)
+                remember(record.id, error: nil)
+                return
+            }
+            busy = "正在连接 \(song.name)…"
+            defer { busy = nil }
+            let engine = try engine(for: record)
+            let stream = try await Self.stream(engine: engine, id: song.id, preferred: record.values["quality"])
+            guard let url = URL(string: stream.url) else { throw PluginInstallError.message("播放地址打不开") }
+            let lyrics = await Self.lyrics(engine: engine, id: song.id)
+            player.playStream(
+                url: url,
+                headers: stream.headers,
+                title: song.name,
+                artist: song.artist,
+                sourceName: record.name,
+                format: stream.format,
+                lyrics: lyrics
+            )
+            remember(record.id, error: nil)
+        } catch {
+            let text = Self.spoken(error, plugin: record.name)
+            remember(record.id, error: text)
+            throw error
         }
-        busy = "正在连接 \(song.name)…"
-        defer { busy = nil }
-        let engine = try engine(for: record)
-        let stream = try await Self.stream(engine: engine, id: song.id, preferred: record.values["quality"])
-        guard let url = URL(string: stream.url) else { throw PluginInstallError.message("播放地址打不开") }
-        let lyrics = await Self.lyrics(engine: engine, id: song.id)
-        player.playStream(
-            url: url,
-            headers: stream.headers,
-            title: song.name,
-            artist: song.artist,
-            sourceName: record.name,
-            format: stream.format,
-            lyrics: lyrics
-        )
     }
 
     func save(_ song: PluginSong, on record: PluginRecord, fromSearch: Bool = false) async {
@@ -253,8 +383,11 @@ final class PluginCenter: ObservableObject {
                 sourceKey: key
             )
             publish("已保存「\(DisplayTitle.shortened(song.name))」。", fromSearch: fromSearch)
+            remember(record.id, error: nil)
         } catch {
-            publish(Self.spoken(error, plugin: record.name), fromSearch: fromSearch)
+            let text = Self.spoken(error, plugin: record.name)
+            remember(record.id, error: text)
+            publish(text, fromSearch: fromSearch)
         }
     }
 
@@ -397,7 +530,7 @@ final class PluginCenter: ObservableObject {
             source: source,
             summary: bundle.manifest.summary,
             license: bundle.license,
-            enabled: existing?.enabled ?? false,
+            enabled: existing?.enabled ?? true,
             entry: bundle.manifest.entry,
             network: bundle.manifest.network,
             settings: bundle.manifest.settings,
@@ -409,6 +542,14 @@ final class PluginCenter: ObservableObject {
         } else {
             records.insert(record, at: 0)
         }
+        saveIndex()
+    }
+
+    private func remember(_ id: String, error: String?) {
+        guard let index = records.firstIndex(where: { $0.id == id }) else { return }
+        let text = error.flatMap { PluginMessages.isJunk($0) ? nil : $0 }
+        guard records[index].lastError != text else { return }
+        records[index].lastError = text
         saveIndex()
     }
 
@@ -663,28 +804,28 @@ private enum PluginInstallError: LocalizedError {
 }
 
 private enum PluginFetcher {
-    static func fetch(_ raw: String) async throws -> FetchedPlugin {
+    static func fetch(_ raw: String, onProgress: (@Sendable (Double) -> Void)? = nil) async throws -> FetchedPlugin {
         if raw.lowercased().hasSuffix(".js"), let url = URL(string: raw), url.scheme == "https" {
-            return try await script(url)
+            return try await script(url, onProgress: onProgress)
         }
         if raw.lowercased().hasSuffix(".zip"), let url = URL(string: raw) {
-            return try unpack(try await data(url), repository: url.host ?? "zip")
+            return try unpack(try await data(url, onProgress: onProgress), repository: url.host ?? "zip")
         }
         guard let repo = repository(raw) else { throw PluginInstallError.message("认不出这个地址。可以是 GitHub 仓库、zip 或 .js 链接。") }
-        if let release = try? await releaseZip(repo) {
+        if let release = try? await releaseZip(repo, onProgress: onProgress) {
             return try unpack(release, repository: repo)
         }
         for branch in ["main", "master"] {
             let url = URL(string: "https://codeload.github.com/\(repo)/zip/refs/heads/\(branch)")!
-            if let body = try? await data(url) {
+            if let body = try? await data(url, onProgress: onProgress) {
                 return try unpack(body, repository: repo)
             }
         }
         throw PluginInstallError.message("没有下到 \(repo)。")
     }
 
-    private static func script(_ url: URL) async throws -> FetchedPlugin {
-        let body = try await data(url)
+    private static func script(_ url: URL, onProgress: (@Sendable (Double) -> Void)?) async throws -> FetchedPlugin {
+        let body = try await data(url, onProgress: onProgress)
         guard let source = String(data: body, encoding: .utf8), !source.isEmpty else {
             throw PluginInstallError.message("脚本是空的")
         }
@@ -708,9 +849,9 @@ private enum PluginFetcher {
         )
     }
 
-    private static func releaseZip(_ repo: String) async throws -> Data {
+    private static func releaseZip(_ repo: String, onProgress: (@Sendable (Double) -> Void)?) async throws -> Data {
         let url = URL(string: "https://api.github.com/repos/\(repo)/releases/latest")!
-        let body = try await data(url)
+        let body = try await data(url, onProgress: nil)
         guard let object = try JSONSerialization.jsonObject(with: body) as? [String: Any],
               let assets = object["assets"] as? [[String: Any]] else {
             throw PluginInstallError.message("没有 Release")
@@ -726,7 +867,7 @@ private enum PluginFetcher {
         guard let link = preferred?.1, let fileURL = URL(string: link) else {
             throw PluginInstallError.message("Release 里没有通用 zip")
         }
-        return try await data(fileURL)
+        return try await data(fileURL, onProgress: onProgress)
     }
 
     private static func unpack(_ data: Data, repository: String) throws -> FetchedPlugin {
@@ -823,13 +964,62 @@ private enum PluginFetcher {
         return trimmed
     }
 
-    private static func data(_ url: URL) async throws -> Data {
+    private static func data(_ url: URL, onProgress: (@Sendable (Double) -> Void)?) async throws -> Data {
+        let download = PluginDownload()
+        download.onProgress = onProgress
+        return try await download.fetch(url)
+    }
+}
+
+private final class PluginDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    var onProgress: (@Sendable (Double) -> Void)?
+    private var continuation: CheckedContinuation<Data, Error>?
+    private var result: Result<Data, Error>?
+
+    func fetch(_ url: URL) async throws -> Data {
         var request = URLRequest(url: url)
         request.setValue("shengxia", forHTTPHeaderField: "User-Agent")
-        let (body, response) = try await URLSession.shared.data(for: request)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(status) else { throw PluginInstallError.message("下载失败（\(status)）") }
-        return body
+        let session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
+        return try await withCheckedThrowingContinuation { continuation in
+            self.continuation = continuation
+            session.downloadTask(with: request).resume()
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        guard totalBytesExpectedToWrite > 0 else { return }
+        onProgress?(min(1, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)))
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            result = .failure(PluginInstallError.message("下载失败（\(status)）"))
+            return
+        }
+        do {
+            result = .success(try Data(contentsOf: location))
+        } catch {
+            result = .failure(error)
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error {
+            continuation?.resume(throwing: error)
+        } else if let result {
+            continuation?.resume(with: result)
+        } else {
+            continuation?.resume(throwing: PluginInstallError.message("下载没有完成"))
+        }
+        continuation = nil
+        session.finishTasksAndInvalidate()
     }
 }
 

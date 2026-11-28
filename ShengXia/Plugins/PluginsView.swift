@@ -50,12 +50,26 @@ struct PluginsView: View {
                 .autocorrectionDisabled()
                 .padding(12)
                 .background(SX.paper, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            Button(plugins.busy == nil ? "安装" : (plugins.busy ?? "安装")) {
+            Button(plugins.installProgress == nil ? "安装" : (plugins.busy ?? "安装")) {
                 let text = address
                 Task { await plugins.install(from: text) }
             }
             .sxGlassButton(prominent: true)
             .disabled(plugins.busy != nil)
+            if let progress = plugins.installProgress {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(plugins.busy ?? "正在安装…")
+                        .font(.footnote)
+                        .foregroundStyle(SX.ink.opacity(0.75))
+                    if progress > 0 {
+                        ProgressView(value: progress, total: 1)
+                            .tint(SX.ink)
+                    } else {
+                        ProgressView()
+                            .tint(SX.ink)
+                    }
+                }
+            }
             if let notice = plugins.notice {
                 Text(PluginMessages.userFacing(notice, plugin: ""))
                     .font(.footnote)
@@ -99,13 +113,22 @@ struct PluginsView: View {
                     Text(field.help).font(.caption2).foregroundStyle(SX.ink.opacity(0.6))
                 }
             }
-            HStack(spacing: 16) {
-                Button("首页") { Task { await plugins.playHome(record) } }
-                Button("检查更新") { Task { await plugins.update(record) } }
-                Button("卸掉") { plugins.uninstall(record.id) }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 16) {
+                    Button("首页") { Task { await plugins.playHome(record) } }
+                    Button("试一下") { Task { await plugins.test(record) } }
+                    Button("检查更新") { Task { await plugins.update(record) } }
+                    Button("卸掉") { plugins.uninstall(record.id) }
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(SX.ink)
             }
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(SX.ink)
+            .disabled(plugins.busy != nil)
+            if let error = record.lastError, !error.isEmpty {
+                Text(PluginMessages.userFacing(error, plugin: record.name))
+                    .font(.footnote)
+                    .foregroundStyle(SX.ink.opacity(0.75))
+            }
             TextField("歌单编号，导入到声匣歌单", text: $playlistID)
                 .textInputAutocapitalization(.never)
                 .font(.footnote)

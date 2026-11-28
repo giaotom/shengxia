@@ -10,7 +10,7 @@ MusicFree 是另一套接口（`module.exports`，方法名叫 `search`、`getMe
 
 - `id`、`name`、`version`、`description`、`main`
 - `permissions.network`：可以请求的主机。`*.qq.com` 这种后缀也可以。没有列出的主机，`fetch` 会直接失败。
-- `settings`：`key`、`label`、`help`。用户在插件页填写，插件用 `host.setting(key)` 读取。
+- `settings`：`key`、`label`、`help`。用户在插件页填写，插件用 `host.setting(key)` 读取。新安装的插件会打开。更新保留开关。插件页的「试一下」对「晴天」调用一次 `search`。
 
 两只插件可以有同一个 `id`。后安装的那只会用 `id@作者` 分开存放。
 
