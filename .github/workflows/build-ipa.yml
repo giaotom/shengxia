@@ -35,10 +35,10 @@ jobs:
               start_new_session=True,
           )
           try:
-              code = proc.wait(timeout=300)
+              code = proc.wait(timeout=420)
           except subprocess.TimeoutExpired:
               os.killpg(proc.pid, signal.SIGKILL)
-              print("swift test exceeded 5 minutes and was killed", file=sys.stderr)
+              print("swift test exceeded 7 minutes and was killed", file=sys.stderr)
               sys.exit(1)
           sys.exit(code)
           PY

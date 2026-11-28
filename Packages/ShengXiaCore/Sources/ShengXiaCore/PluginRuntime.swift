@@ -291,7 +291,7 @@ public final class PluginEngine: @unchecked Sendable {
             names = value?.toArray() as? [String] ?? []
             ready.signal()
         }
-        if ready.wait(timeout: .now() + 8) == .timedOut { return [] }
+        if !PluginWait.signal(ready, seconds: 8) { return [] }
         return names.sorted()
     }
 
@@ -335,7 +335,7 @@ public final class PluginEngine: @unchecked Sendable {
             }
             ready.signal()
         }
-        if ready.wait(timeout: .now() + 8) == .timedOut {
+        if !PluginWait.signal(ready, seconds: 8) {
             throw PluginCallError.timeout
         }
         if let setupError { throw setupError }
@@ -619,8 +619,25 @@ private final class PluginBridge {
     }
 }
 
+private enum PluginWait {
+    /// `JSContext` can hop to the main thread while it is being created. A plain
+    /// semaphore wait there never runs that hop, so the plugin thread stays blocked
+    /// and `swift test` never exits.
+    static func signal(_ semaphore: DispatchSemaphore, seconds: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            if semaphore.wait(timeout: .now() + 0.05) == .success { return true }
+            if Thread.isMainThread {
+                RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02))
+            }
+        }
+        return false
+    }
+}
+
 private final class PluginLoop: Thread {
-    private let started = DispatchSemaphore(value: 0)
+    private let stateLock = NSLock()
+    private var running = false
     private let lock = NSLock()
     private var queue: [() -> Void] = []
     private var loop: CFRunLoop?
@@ -633,8 +650,11 @@ private final class PluginLoop: Thread {
     }
 
     override func main() {
-        loop = CFRunLoopGetCurrent()
-        started.signal()
+        let current = CFRunLoopGetCurrent()
+        stateLock.lock()
+        loop = current
+        running = true
+        stateLock.unlock()
         while !isCancelled {
             drain()
             _ = CFRunLoopRunInMode(.defaultMode, 0.05, false)
@@ -646,11 +666,25 @@ private final class PluginLoop: Thread {
             block()
             return
         }
-        guard started.wait(timeout: .now() + 5) == .success, let loop else { return }
-        lock.lock()
-        queue.append(block)
-        lock.unlock()
-        CFRunLoopWakeUp(loop)
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            stateLock.lock()
+            let ready = running
+            let current = loop
+            stateLock.unlock()
+            if ready, let current {
+                lock.lock()
+                queue.append(block)
+                lock.unlock()
+                CFRunLoopWakeUp(current)
+                return
+            }
+            if Thread.isMainThread {
+                RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02))
+            } else {
+                Thread.sleep(forTimeInterval: 0.02)
+            }
+        }
     }
 
     func drain() {
