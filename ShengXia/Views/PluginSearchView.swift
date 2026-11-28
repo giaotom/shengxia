@@ -130,6 +130,12 @@ struct PluginSearchView: View {
                     Text(PluginMessages.userFacing(page.message ?? "没有结果。", plugin: record.name))
                         .font(.footnote)
                         .foregroundStyle(SX.ink.opacity(0.7))
+                    Button("再试一次") {
+                        let text = query
+                        Task { await plugins.reload(record, query: text) }
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(SX.ink)
                 } else {
                     ForEach(page.tracks) { song in
                         songRow(song, record: record)

@@ -101,6 +101,20 @@ struct PluginSong: Identifiable, Equatable, Sendable {
     var coverURL: String?
 }
 
+struct PluginCallLog: Identifiable, Equatable {
+    var id = UUID()
+    var at = Date()
+    var plugin: String
+    var pluginID: String
+    var method: String
+    var ok: Bool
+    var detail: String
+    var seconds: TimeInterval
+    var json: String?
+    var timeout: TimeInterval
+    var query: String?
+}
+
 struct PluginSearchPage: Equatable, Sendable {
     var tracks: [PluginSong] = []
     var playlists: [PluginSong] = []
@@ -140,6 +154,7 @@ final class PluginCenter: ObservableObject {
     @Published var searchNotice: String?
     @Published var busy: String?
     @Published var installProgress: Double?
+    @Published var logs: [PluginCallLog] = []
     @Published var prompt: String?
     @Published var webJob: WebJob?
 
@@ -299,7 +314,7 @@ final class PluginCenter: ObservableObject {
                 notice = text
                 return
             }
-            let json = try await engine.call("home", timeout: 25)
+            let json = try await traced(record, engine, "home", timeout: 25)
             let tracks = PluginJSON.songs(in: json, key: "tracks")
             guard let song = tracks.first else {
                 let text = PluginMessages.userFacing("首页没有可以直接播的曲目。", plugin: record.name)
@@ -375,9 +390,9 @@ final class PluginCenter: ObservableObject {
         }
         do {
             let engine = try engine(for: record)
-            let stream = try await Self.stream(engine: engine, id: songID, preferred: record.values["quality"])
+            let stream = try await stream(engine: engine, record: record, id: songID, preferred: record.values["quality"])
             guard let url = URL(string: stream.url) else { throw PluginInstallError.message("播放地址打不开") }
-            let lyrics = await Self.lyrics(engine: engine, id: songID)
+            let lyrics = await lyrics(engine: engine, record: record, id: songID)
             var artwork: UIImage?
             if let cover = covers[track.id], let link = URL(string: cover) {
                 var request = URLRequest(url: link)
@@ -406,7 +421,7 @@ final class PluginCenter: ObservableObject {
         defer { busy = nil }
         do {
             let engine = try engine(for: record)
-            let stream = try await Self.stream(engine: engine, id: song.id, preferred: record.values["quality"])
+            let stream = try await stream(engine: engine, record: record, id: song.id, preferred: record.values["quality"])
             guard let url = URL(string: stream.url) else { throw PluginInstallError.message("播放地址打不开") }
             let file = try library.reserveAudioFile(title: song.name, extension: stream.fileExtension)
             var request = URLRequest(url: url)
@@ -417,7 +432,7 @@ final class PluginCenter: ObservableObject {
                 throw PluginInstallError.message("下载没有成功（\(status)）")
             }
             try data.write(to: file, options: .atomic)
-            if let lyrics = await Self.lyrics(engine: engine, id: song.id) {
+            if let lyrics = await lyrics(engine: engine, record: record, id: song.id) {
                 let sidecar = file.deletingPathExtension().appendingPathExtension("lrc")
                 try? lyrics.write(to: sidecar, atomically: true, encoding: .utf8)
             }
@@ -456,7 +471,7 @@ final class PluginCenter: ObservableObject {
                 publish("这个插件不能按编号导入歌单。", fromSearch: fromSearch)
                 return
             }
-            let json = try await engine.call("playlist", json: PluginJSON.text(["id": playlistID]), timeout: 30)
+            let json = try await traced(record, engine, "playlist", json: PluginJSON.text(["id": playlistID]), timeout: 30)
             let songs = Array(PluginJSON.songs(in: json, key: "tracks").prefix(12))
             guard !songs.isEmpty else {
                 publish("这个歌单里没有曲目。", fromSearch: fromSearch)
@@ -490,7 +505,8 @@ final class PluginCenter: ObservableObject {
             guard engine.exports().contains("search") else {
                 return (record.id, PluginSearchPage(message: PluginMessages.userFacing("没有搜索。可以试首页。", plugin: record.name)))
             }
-            let json = try await engine.call("search", json: PluginJSON.text(["query": query, "kind": "tracks", "offset": 0]), timeout: 30)
+            let payload = PluginJSON.text(["query": query, "kind": "tracks", "offset": 0])
+            let json = try await traced(record, engine, "search", json: payload, timeout: 30, query: query)
             var tracks = PluginJSON.songs(in: json, key: "tracks")
             if tracks.isEmpty {
                 tracks = PluginJSON.songs(in: json, key: "shows")
@@ -501,7 +517,13 @@ final class PluginCenter: ObservableObject {
             }
             return (record.id, PluginSearchPage(tracks: tracks, playlists: playlists))
         } catch {
-            return (record.id, PluginSearchPage(message: Self.spoken(error, plugin: record.name)))
+            let message: String
+            if let error = error as? PluginCallError, case .timeout = error {
+                message = PluginMessages.userFacing("超时了，稍后再试。（30 秒）", plugin: record.name)
+            } else {
+                message = Self.spoken(error, plugin: record.name)
+            }
+            return (record.id, PluginSearchPage(message: message))
         }
     }
 
@@ -595,6 +617,89 @@ final class PluginCenter: ObservableObject {
         saveIndex()
     }
 
+    func reload(_ record: PluginRecord, query: String) async {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        pages[record.id] = PluginSearchPage(loading: true)
+        let (_, page) = await page(for: record, query: text)
+        pages[record.id] = page
+        if page.tracks.isEmpty && page.playlists.isEmpty, let message = page.message, !message.contains("没有结果") {
+            remember(record.id, error: message)
+        } else if !page.tracks.isEmpty || !page.playlists.isEmpty {
+            remember(record.id, error: nil)
+        }
+    }
+
+    func retry(_ entry: PluginCallLog) async {
+        guard let record = records.first(where: { $0.id == entry.pluginID }) else {
+            notice = "这只插件已经不在了。"
+            return
+        }
+        if entry.method == "search" {
+            await reload(record, query: entry.query ?? "晴天")
+            notice = pages[record.id]?.message ?? "「\(record.name)」重试完成。"
+            return
+        }
+        busy = "正在重试 \(entry.method)…"
+        defer { busy = nil }
+        do {
+            let engine = try engine(for: record)
+            _ = try await traced(record, engine, entry.method, json: entry.json, timeout: entry.timeout)
+            notice = "「\(record.name)」的 \(entry.method) 重试完成。"
+        } catch {
+            let text = Self.spoken(error, plugin: record.name)
+            remember(record.id, error: text)
+            notice = text
+        }
+    }
+
+    private func traced(
+        _ record: PluginRecord,
+        _ engine: PluginEngine,
+        _ method: String,
+        json: String? = nil,
+        timeout: TimeInterval,
+        query: String? = nil
+    ) async throws -> String {
+        let start = Date()
+        do {
+            let result = try await engine.call(method, json: json, timeout: timeout)
+            noteCall(record, method: method, ok: true, detail: "完成", seconds: Date().timeIntervalSince(start), json: json, timeout: timeout, query: query)
+            return result
+        } catch {
+            var detail = Self.spoken(error, plugin: record.name)
+            if let error = error as? PluginCallError, case .timeout = error {
+                detail = PluginMessages.userFacing("超时了，稍后再试。（\(Int(timeout)) 秒）", plugin: record.name)
+            }
+            noteCall(record, method: method, ok: false, detail: detail, seconds: Date().timeIntervalSince(start), json: json, timeout: timeout, query: query)
+            throw error
+        }
+    }
+
+    private func noteCall(
+        _ record: PluginRecord,
+        method: String,
+        ok: Bool,
+        detail: String,
+        seconds: TimeInterval,
+        json: String?,
+        timeout: TimeInterval,
+        query: String?
+    ) {
+        logs.insert(PluginCallLog(
+            plugin: record.name,
+            pluginID: record.id,
+            method: method,
+            ok: ok,
+            detail: PluginMessages.isJunk(detail) ? "出错了，没有返回可以阅读的说明。" : detail,
+            seconds: seconds,
+            json: json,
+            timeout: timeout,
+            query: query
+        ), at: 0)
+        if logs.count > 40 { logs.removeLast(logs.count - 40) }
+    }
+
     private func remember(_ id: String, error: String?) {
         guard let index = records.firstIndex(where: { $0.id == id }) else { return }
         let text = error.flatMap { PluginMessages.isJunk($0) ? nil : $0 }
@@ -603,7 +708,7 @@ final class PluginCenter: ObservableObject {
         saveIndex()
     }
 
-    private static func stream(engine: PluginEngine, id: String, preferred: String?) async throws -> RemoteStream {
+    private func stream(engine: PluginEngine, record: PluginRecord, id: String, preferred: String?) async throws -> RemoteStream {
         var order = ["standard", "high", "128", "320", "flac", "higher", "exhigh", "lossless", "hires", "low"]
         if let preferred, !preferred.isEmpty {
             order.removeAll { $0 == preferred }
@@ -612,7 +717,7 @@ final class PluginCenter: ObservableObject {
         var last = "没有拿到播放地址"
         for quality in order {
             do {
-                let json = try await engine.call("stream", json: PluginJSON.text(["id": id, "quality": quality]), timeout: 25)
+                let json = try await traced(record, engine, "stream", json: PluginJSON.text(["id": id, "quality": quality]), timeout: 25)
                 if let stream = RemoteStream(json: json) { return stream }
             } catch {
                 last = plain(error)
@@ -621,9 +726,9 @@ final class PluginCenter: ObservableObject {
         throw PluginInstallError.message(last)
     }
 
-    private static func lyrics(engine: PluginEngine, id: String) async -> String? {
+    private func lyrics(engine: PluginEngine, record: PluginRecord, id: String) async -> String? {
         guard engine.exports().contains("lyrics") else { return nil }
-        guard let json = try? await engine.call("lyrics", json: PluginJSON.text(["id": id]), timeout: 15) else { return nil }
+        guard let json = try? await traced(record, engine, "lyrics", json: PluginJSON.text(["id": id]), timeout: 15) else { return nil }
         return PluginJSON.lyrics(json)
     }
 

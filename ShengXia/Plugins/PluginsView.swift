@@ -7,6 +7,7 @@ struct PluginsView: View {
     @EnvironmentObject private var shell: ShellState
     @State private var address = ""
     @State private var playlistID = ""
+    @State private var showLogs = false
 
     var body: some View {
         ScrollView {
@@ -16,9 +17,12 @@ struct PluginsView: View {
                     .foregroundStyle(SX.ink.opacity(0.7))
                 installCard
                 if !plugins.records.isEmpty {
-                    Text("搜索在底部的「搜索」。这里只管理插件。")
-                        .font(.footnote)
-                        .foregroundStyle(SX.ink.opacity(0.7))
+                Text("搜索在底部的「搜索」。这里只管理插件。")
+                    .font(.footnote)
+                    .foregroundStyle(SX.ink.opacity(0.7))
+                Button("调用记录") { showLogs = true }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(SX.ink)
                     ForEach(plugins.records) { record in
                         installedCard(record)
                     }
@@ -38,6 +42,10 @@ struct PluginsView: View {
         .navigationTitle("插件")
         .navigationBarTitleDisplayMode(.inline)
         .modifier(PluginSessionHost(enabled: shell.showSettings))
+        .sheet(isPresented: $showLogs) {
+            PluginLogSheet()
+                .environmentObject(plugins)
+        }
     }
 
     private var installCard: some View {
@@ -165,6 +173,62 @@ struct PluginsView: View {
             .environment(\.colorScheme, .light)
     }
 
+}
+
+struct PluginLogSheet: View {
+    @EnvironmentObject private var plugins: PluginCenter
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if plugins.logs.isEmpty {
+                        Text("还没有调用。搜索、播放或点「试一下」之后，每次调用会留在这里。")
+                            .font(.footnote)
+                            .foregroundStyle(SX.ink.opacity(0.7))
+                            .padding(16)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.white, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    }
+                    ForEach(plugins.logs) { entry in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("\(entry.plugin) · \(entry.method)")
+                                .font(.headline)
+                                .foregroundStyle(SX.ink)
+                            Text(entry.at.formatted(date: .omitted, time: .standard))
+                                .font(.caption)
+                                .foregroundStyle(SX.brass)
+                            Text(entry.detail)
+                                .font(.footnote)
+                                .foregroundStyle(SX.ink.opacity(0.75))
+                            Text(String(format: "%.1f 秒 / 上限 %d 秒", entry.seconds, Int(entry.timeout)))
+                                .font(.caption2)
+                                .foregroundStyle(SX.ink.opacity(0.55))
+                            if !entry.ok {
+                                Button("再试一次") { Task { await plugins.retry(entry) } }
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(SX.ink)
+                            }
+                        }
+                        .padding(16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.white, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                        .environment(\.colorScheme, .light)
+                    }
+                }
+                .padding(20)
+            }
+            .background(SXBackground())
+            .navigationTitle("调用记录")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
+    }
 }
 
 struct PluginSessionHost: ViewModifier {
