@@ -5,6 +5,7 @@
 - 修好搜索插件时界面上出现 `undefined`、任何插件都没有结果的问题。原因在打包：JavaScriptCore 里，没写过的 `__sxLinkError` 读出来是 JavaScript 的 `undefined`，`toString()` 得到的就是这四个字，于是每只插件在真正搜索之前就被当成失败。
 - 插件抛出的错误如果没有可读说明，会显示带插件名字的中文，不再把 `undefined`、`null` 或 `[object Object]` 直接给用户。
 - 补上插件会用到的 `URL`、`Request`、`Headers`、`queueMicrotask`、`globalThis`。`export default` 对象或函数上的 `search` 也能被找到。打包时会去掉 `default` 这个关键字，不再把它留在生成的脚本里。
+- 插件单次响应上限从 4MB 改为 8MB。RoamDial 的电台表有 4,447,188 字节，旧上限会直接报「响应太大」。
 - macOS 的测试会下载目录里每只插件的真实源码，在 JavaScriptCore 里搜索「晴天」。要有曲目，或者一条能看懂的中文说明。
 - 版本号是 2.2.1（构建 6）。
 

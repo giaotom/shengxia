@@ -254,7 +254,7 @@ public final class PluginEngine: @unchecked Sendable {
     fileprivate let thread = PluginLoop()
     fileprivate var context: JSContext?
     private var session: URLSession!
-    private var nextBodyLimit = 4_000_000
+    private var nextBodyLimit = 8_000_000
     private var scriptFault: String?
 
     public init(
@@ -479,7 +479,8 @@ public final class PluginEngine: @unchecked Sendable {
                 }
                 let payload = body ?? Data()
                 if payload.count > self.nextBodyLimit {
-                    self.finishFetch(id: id, status: http?.statusCode ?? 0, headers: headers, body: Data(), error: "响应太大")
+                    let message = "响应有 \(payload.count) 字节，超过了 \(self.nextBodyLimit) 字节的上限"
+                    self.finishFetch(id: id, status: http?.statusCode ?? 0, headers: headers, body: Data(), error: message)
                     return
                 }
                 self.finishFetch(id: id, status: http?.statusCode ?? 0, headers: headers, body: payload, error: nil)

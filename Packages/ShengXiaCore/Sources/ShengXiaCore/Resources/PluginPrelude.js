@@ -641,8 +641,11 @@ function __sxInvoke(name, json) {
     var fn = __sxExports && __sxExports[name];
     if (typeof fn !== "function" && __sxExports && __sxExports["default"]) {
       var inner = __sxExports["default"];
-      if (inner && inner["default"]) inner = inner["default"];
-      if (inner && typeof inner[name] === "function") fn = inner[name];
+      if (inner && typeof inner === "object" && inner["default"] && typeof inner["default"] === "object") inner = inner["default"];
+      if (typeof inner === "function") {
+        if (inner.name === name || ((inner.name === "" || inner.name === "default") && name === "search")) fn = inner;
+        else if (typeof inner[name] === "function") fn = inner[name];
+      } else if (inner && typeof inner[name] === "function") fn = inner[name];
     }
     if (typeof fn !== "function") {
       var missing = new Error("这个插件没有「" + name + "」");
@@ -670,6 +673,11 @@ function __sxLiftExports() {
   if (!box || typeof box !== "object") return;
   var inner = box["default"];
   if (inner && typeof inner === "object" && inner["default"] && typeof inner["default"] === "object") inner = inner["default"];
+  if (typeof inner === "function") {
+    var called = inner.name && inner.name !== "default" ? inner.name : "search";
+    if (typeof box[called] !== "function") box[called] = inner;
+    return;
+  }
   if (!inner || typeof inner !== "object") return;
   var names = ["search", "stream", "lyrics", "home", "playlist", "album", "artist", "suggest", "browse", "recent"];
   for (var i = 0; i < names.length; i++) {

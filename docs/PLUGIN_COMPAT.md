@@ -8,7 +8,29 @@
 
 2.2.1 不再把这种空值当成错误。插件自己抛出的说明如果不可读，界面显示「插件名」加上一句中文。macOS 的测试会下载下面目录里每只插件当时的源码（有通用 Release zip 就用 zip，否则用默认分支），在 JavaScriptCore 里对「晴天」调用 `search`。通过的标准是：有曲目，或者一条能看懂的中文说明，原始说明不能是 `undefined`、`null` 或 `[object Object]`。这个测试不把「搜到了」升级成「已经在手机上播出来了」。下面 2026-11-13 的表仍然是 Node 22 上的播放核对，没有改判。
 
-另有一处打包错误，和上面的真机现象不是同一件事：`export default { ... }` 生成的脚本里还留着 `default` 这个关键字，JavaScriptCore 报 `Unexpected keyword 'default'`，默认导出上的 `search` 到不了。目录里这次核对过的插件用的是命名导出，所以真机上的 `undefined` 不是它引起的。2.2.1 会先去掉这个关键字。
+另有一处打包错误，和上面的真机现象不是同一件事：`export default { ... }` 生成的脚本里还留着 `default` 这个关键字，JavaScriptCore 报 `Unexpected keyword 'default'`，默认导出上的 `search` 到不了。目录里这次核对过的插件用的是命名导出，所以真机上的 `undefined` 不是它引起的。2.2.1 会先去掉这个关键字。`export default async function search` 也会被认成 `search`。
+
+### JavaScriptCore 里搜索「晴天」
+
+2026-11-28，GitHub Actions（macOS，JavaScriptCore）下载当时的源码或通用 Release zip，对「晴天」调用 `search`。这不是播放核对，也没有在 iPhone 上点出来。响应上限当时是 4MB。
+
+| 插件 | 这次搜索 |
+| --- | --- |
+| hubandad 网易云 | 50 首，第一条「晴天 (原唱 周杰伦)」 |
+| AkinoKaede 网易云 | 中文错误：网易云 `/api/cloudsearch/pc` 参数错误（400）。没有曲目 |
+| dddaniel1 QQ 音乐 | 30 首，第一条「晴天」 |
+| Lorpaves QQ 音乐 | 20 首，第一条「晴天」 |
+| dddaniel1 酷狗 | 30 首，第一条「晴天」 |
+| 酷狗概念版 | 30 首，第一条「晴天」 |
+| 波点 | 30 首，第一条「晴天」 |
+| 哔哩哔哩 | 19 首，第一条是无损《晴天》 |
+| 雀乐 | 中文错误：暂未登录或 token 已经过期。没有曲目 |
+| 李志 | 合法的空结果。曲库是李志的歌，「晴天」可以没有 |
+| RoamDial | 中文错误：响应太大。电台表 `https://roamdial.com/api/globe?part=rest` 有 4,447,188 字节，超过当时的 4,000,000 上限 |
+
+没有一条的说明是 `undefined`、`null` 或 `[object Object]`。
+
+2.2.1 把单次响应上限改成 8,000,000 字节，因为那张电台表刚好超过 4MB。改完之后的搜索结果以这次发布的构建日志为准，不在这里改判播放。AkinoKaede 的 400 和雀乐的登录提示是插件自己的返回，没有改成「搜到了」。
 
 同一天看到的仓库变化，还没重新做播放请求：哔哩哔哩 `plugin.json` 的版本号已是 0.5.0（上次播放核对时是 0.4.2）。AkinoKaede 的最新 Release 是 `v0.1.14`（上次核对的 zip 是 0.1.13）。声匣安装时取最新的通用 zip，所以新安装会拿到 0.1.14。
 
