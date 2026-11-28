@@ -34,12 +34,14 @@ struct PluginSong: Identifiable, Equatable, Sendable {
     var artist: String
     var duration: TimeInterval
     var pageURL: String?
+    var coverURL: String?
 }
 
 struct PluginSearchPage: Equatable, Sendable {
     var tracks: [PluginSong] = []
     var playlists: [PluginSong] = []
     var message: String?
+    var loading: Bool = false
 }
 
 struct PluginCatalogItem: Identifiable {
@@ -71,6 +73,7 @@ final class PluginCenter: ObservableObject {
     @Published private(set) var records: [PluginRecord] = []
     @Published var pages: [String: PluginSearchPage] = [:]
     @Published var notice: String?
+    @Published var searchNotice: String?
     @Published var busy: String?
     @Published var prompt: String?
     @Published var webJob: WebJob?
@@ -95,7 +98,7 @@ final class PluginCenter: ObservableObject {
         do {
             let bundle = try await PluginFetcher.fetch(text)
             adopt(bundle, source: text)
-            notice = "已安装「\(bundle.manifest.name)」。新安装的插件是关的，打开开关后再搜。更新会保留原来的开关。"
+            notice = "已安装「\(bundle.manifest.name)」。新安装的插件是关的，打开开关后到底部「搜索」里搜。更新会保留原来的开关。"
         } catch {
             notice = Self.spoken(error, plugin: "")
         }
@@ -146,12 +149,16 @@ final class PluginCenter: ObservableObject {
         guard !text.isEmpty else { return }
         let enabled = records.filter(\.enabled)
         guard !enabled.isEmpty else {
-            notice = "先打开至少一个插件。"
+            searchNotice = "先打开至少一个插件。设置里可以安装和打开。"
             return
         }
-        if let notice, PluginMessages.isJunk(notice) { self.notice = nil }
+        searchNotice = nil
+        var seeded: [String: PluginSearchPage] = [:]
+        for record in enabled {
+            seeded[record.id] = PluginSearchPage(loading: true)
+        }
+        pages = seeded
         busy = "正在搜…"
-        pages = [:]
         defer { busy = nil }
         await withTaskGroup(of: (String, PluginSearchPage).self) { group in
             for record in enabled {
@@ -162,13 +169,6 @@ final class PluginCenter: ObservableObject {
             for await (id, page) in group {
                 pages[id] = page
             }
-        }
-        let allFailed = enabled.allSatisfy { record in
-            guard let page = pages[record.id] else { return false }
-            return page.tracks.isEmpty && page.playlists.isEmpty && page.message != nil
-        }
-        if allFailed, let message = enabled.compactMap({ pages[$0.id]?.message }).first {
-            notice = message
         }
     }
 
@@ -216,10 +216,10 @@ final class PluginCenter: ObservableObject {
         )
     }
 
-    func save(_ song: PluginSong, on record: PluginRecord) async {
+    func save(_ song: PluginSong, on record: PluginRecord, fromSearch: Bool = false) async {
         let key = Self.sourceKey(record, song)
         if library.tracks.contains(where: { $0.sourceKey == key }) {
-            notice = "「\(DisplayTitle.shortened(song.name))」已经在资料库里。"
+            publish("「\(DisplayTitle.shortened(song.name))」已经在资料库里。", fromSearch: fromSearch)
             return
         }
         busy = "正在保存 \(song.name)…"
@@ -252,13 +252,17 @@ final class PluginCenter: ObservableObject {
                 duration: song.duration,
                 sourceKey: key
             )
-            notice = "已保存「\(DisplayTitle.shortened(song.name))」。"
+            publish("已保存「\(DisplayTitle.shortened(song.name))」。", fromSearch: fromSearch)
         } catch {
-            notice = Self.spoken(error, plugin: record.name)
+            publish(Self.spoken(error, plugin: record.name), fromSearch: fromSearch)
         }
     }
 
-    func importPlaylist(id rawID: String, on record: PluginRecord) async {
+    private func publish(_ text: String, fromSearch: Bool) {
+        if fromSearch { searchNotice = text } else { notice = text }
+    }
+
+    func importPlaylist(id rawID: String, on record: PluginRecord, fromSearch: Bool = false) async {
         let playlistID = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !playlistID.isEmpty else { return }
         busy = "正在导入歌单…"
@@ -266,18 +270,18 @@ final class PluginCenter: ObservableObject {
         do {
             let engine = try engine(for: record)
             guard engine.exports().contains("playlist") else {
-                notice = "这个插件不能按编号导入歌单。"
+                publish("这个插件不能按编号导入歌单。", fromSearch: fromSearch)
                 return
             }
             let json = try await engine.call("playlist", json: PluginJSON.text(["id": playlistID]), timeout: 30)
             let songs = Array(PluginJSON.songs(in: json, key: "tracks").prefix(12))
             guard !songs.isEmpty else {
-                notice = "这个歌单里没有曲目。"
+                publish("这个歌单里没有曲目。", fromSearch: fromSearch)
                 return
             }
             var saved: [UUID] = []
             for song in songs {
-                await save(song, on: record)
+                await save(song, on: record, fromSearch: fromSearch)
                 if let track = library.tracks.first(where: { $0.sourceKey == Self.sourceKey(record, song) }) {
                     saved.append(track.id)
                 }
@@ -286,9 +290,9 @@ final class PluginCenter: ObservableObject {
             let name = PluginJSON.title(in: json) ?? record.name
             let playlist = library.createPlaylist(name: name)
             library.add(saved, to: playlist.id)
-            notice = "已把 \(saved.count) 首放进歌单「\(playlist.name)」。"
+            publish("已把 \(saved.count) 首放进歌单「\(playlist.name)」。", fromSearch: fromSearch)
         } catch {
-            notice = Self.spoken(error, plugin: record.name)
+            publish(Self.spoken(error, plugin: record.name), fromSearch: fromSearch)
         }
     }
 
@@ -600,8 +604,28 @@ private enum PluginJSON {
             name: name,
             artist: artists.joined(separator: "、"),
             duration: milliseconds > 0 ? milliseconds / 1000 : 0,
-            pageURL: object["url"] as? String
+            pageURL: object["url"] as? String,
+            coverURL: cover(of: object)
         )
+    }
+
+    private static func cover(of object: [String: Any]) -> String? {
+        if let direct = httpString(object, keys: ["cover", "artwork", "pic", "picUrl", "coverUrl", "image"]) {
+            return direct
+        }
+        if let album = object["album"] as? [String: Any] {
+            return httpString(album, keys: ["cover", "artwork", "pic", "picUrl", "coverUrl", "image"])
+        }
+        return nil
+    }
+
+    private static func httpString(_ object: [String: Any], keys: [String]) -> String? {
+        for key in keys {
+            guard let text = object[key] as? String else { continue }
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") { return trimmed }
+        }
+        return nil
     }
 
     private static func string(_ value: Any?) -> String? {

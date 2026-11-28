@@ -22,7 +22,7 @@ GitHub 仓库会先找最新 Release 里的通用 zip（跳过带 darwin、windo
 
 | 函数 | 声匣会怎么用 |
 | --- | --- |
-| `search({query, kind, offset})` | 搜索。`kind` 用 `"tracks"`。读返回里的 `tracks`，没有再看 `shows` 和 `playlists`。 |
+| `search({query, kind, offset})` | 底部「搜索」里调用。`kind` 用 `"tracks"`。读返回里的 `tracks`，没有再看 `shows` 和 `playlists`。封面认 `cover`、`artwork`、`pic`、`picUrl`，也会看 `album` 里的同名字段。 |
 | `stream({id, quality})` | 播放和保存。先试用户在设置里填的音质，再按 standard、high、128、320、flac、higher、exhigh、lossless、hires、low 往下试，直到有 `url`。 |
 | `lyrics({id})` | 有 `lrc` 就用。否则把 `lines[].text` 拼成文本，放在播放页的更多菜单里。 |
 | `playlist({id})` | 导入歌单。最多保存 12 首到一个新的声匣歌单。 |

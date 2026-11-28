@@ -1,13 +1,14 @@
 import SwiftUI
 
 enum AppTab: String, CaseIterable, Identifiable {
-    case extract, library, playlists
+    case extract, search, library, playlists
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .extract: return "提取"
+        case .search: return "搜索"
         case .library: return "资料库"
         case .playlists: return "歌单"
         }
@@ -16,6 +17,7 @@ enum AppTab: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .extract: return "link"
+        case .search: return "magnifyingglass"
         case .library: return "music.note.list"
         case .playlists: return "rectangle.stack.fill"
         }

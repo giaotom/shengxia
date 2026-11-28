@@ -6,8 +6,6 @@ struct PluginsView: View {
     @EnvironmentObject private var plugins: PluginCenter
     @EnvironmentObject private var shell: ShellState
     @State private var address = ""
-    @State private var query = ""
-    @State private var selected = ""
     @State private var playlistID = ""
 
     var body: some View {
@@ -18,7 +16,9 @@ struct PluginsView: View {
                     .foregroundStyle(SX.ink.opacity(0.7))
                 installCard
                 if !plugins.records.isEmpty {
-                    searchCard
+                    Text("搜索在底部的「搜索」。这里只管理插件。")
+                        .font(.footnote)
+                        .foregroundStyle(SX.ink.opacity(0.7))
                     ForEach(plugins.records) { record in
                         installedCard(record)
                     }
@@ -37,19 +37,7 @@ struct PluginsView: View {
         .background(SXBackground())
         .navigationTitle("插件")
         .navigationBarTitleDisplayMode(.inline)
-        .alert("登录提示", isPresented: Binding(
-            get: { plugins.prompt != nil },
-            set: { if !$0 { plugins.prompt = nil } }
-        )) {
-            Button("好") { plugins.prompt = nil }
-        } message: {
-            Text(plugins.prompt ?? "")
-        }
-        .sheet(item: $plugins.webJob) { job in
-            PluginWebSignInSheet(job: job) { result in
-                plugins.finishWeb(result)
-            }
-        }
+        .modifier(PluginSessionHost(enabled: shell.showSettings))
     }
 
     private var installCard: some View {
@@ -74,81 +62,6 @@ struct PluginsView: View {
                     .foregroundStyle(SX.ink.opacity(0.75))
             }
         }
-    }
-
-    private var searchCard: some View {
-        card {
-            Text("搜索已启用的插件")
-                .font(.headline)
-                .foregroundStyle(SX.ink)
-            TextField("歌名、歌手或电台", text: $query)
-                .textInputAutocapitalization(.never)
-                .padding(12)
-                .background(SX.paper, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            Button("搜索") {
-                let text = query
-                Task { await plugins.search(query: text) }
-            }
-            .sxGlassButton()
-            .disabled(plugins.busy != nil)
-            if !plugins.pages.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(plugins.records.filter(\.enabled)) { record in
-                            Button(record.name) { selected = record.id }
-                                .font(.footnote.weight(.semibold))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(currentID == record.id ? SX.ink : Color.white, in: Capsule())
-                                .foregroundStyle(currentID == record.id ? Color.white : SX.ink)
-                                .overlay(Capsule().strokeBorder(SX.ink.opacity(0.2), lineWidth: 1))
-                        }
-                    }
-                }
-                resultList
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var resultList: some View {
-        let id = currentID
-        if let page = plugins.pages[id] {
-            if let message = page.message {
-                Text(PluginMessages.userFacing(message, plugin: plugins.records.first { $0.id == id }?.name ?? ""))
-                    .font(.footnote)
-                    .foregroundStyle(SX.ink.opacity(0.7))
-            }
-            ForEach(page.tracks) { song in
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(song.name).font(.subheadline.weight(.semibold)).foregroundStyle(SX.ink).lineLimit(2)
-                    if !song.artist.isEmpty {
-                        Text(song.artist).font(.caption).foregroundStyle(SX.brass).lineLimit(1)
-                    }
-                    HStack(spacing: 16) {
-                        Button("播放") { play(song, id: id) }
-                        Button("保存") { save(song, id: id) }
-                    }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(SX.cinnabar)
-                }
-                .padding(.vertical, 6)
-            }
-            if let record = plugins.records.first(where: { $0.id == id }), !page.playlists.isEmpty {
-                ForEach(page.playlists) { playlist in
-                    Button("导入歌单 \(playlist.name)") {
-                        Task { await plugins.importPlaylist(id: playlist.id, on: record) }
-                    }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(SX.ink)
-                }
-            }
-        }
-    }
-
-    private var currentID: String {
-        if plugins.records.contains(where: { $0.id == selected && $0.enabled }) { return selected }
-        return plugins.records.first(where: \.enabled)?.id ?? ""
     }
 
     private func installedCard(_ record: PluginRecord) -> some View {
@@ -229,26 +142,34 @@ struct PluginsView: View {
             .environment(\.colorScheme, .light)
     }
 
-    private func play(_ song: PluginSong, id: String) {
-        guard let record = plugins.records.first(where: { $0.id == id }) else { return }
-        Task {
-            do {
-                try await plugins.play(song, on: record)
-                shell.showSettings = false
-                shell.showPlayer = true
-            } catch {
-                plugins.notice = PluginCenter.spoken(error, plugin: record.name)
-            }
-        }
-    }
+}
 
-    private func save(_ song: PluginSong, id: String) {
-        guard let record = plugins.records.first(where: { $0.id == id }) else { return }
-        Task { await plugins.save(song, on: record) }
+struct PluginSessionHost: ViewModifier {
+    @EnvironmentObject private var plugins: PluginCenter
+    var enabled: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .alert("登录提示", isPresented: Binding(
+                get: { enabled && plugins.prompt != nil },
+                set: { if !$0, enabled { plugins.prompt = nil } }
+            )) {
+                Button("好") { plugins.prompt = nil }
+            } message: {
+                Text(plugins.prompt ?? "")
+            }
+            .sheet(item: Binding(
+                get: { enabled ? plugins.webJob : nil },
+                set: { if $0 == nil, enabled { plugins.webJob = nil } }
+            )) { job in
+                PluginWebSignInSheet(job: job) { result in
+                    plugins.finishWeb(result)
+                }
+            }
     }
 }
 
-private struct PluginWebSignInSheet: View {
+struct PluginWebSignInSheet: View {
     let job: WebJob
     var finish: (Result<String, Error>) -> Void
     @Environment(\.dismiss) private var dismiss

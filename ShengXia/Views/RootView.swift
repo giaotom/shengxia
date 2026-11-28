@@ -35,6 +35,7 @@ struct RootView: View {
                 .environmentObject(shell)
                 .environmentObject(plugins)
         }
+        .modifier(PluginSessionHost(enabled: !shell.showSettings))
         .overlay {
             if let request = importer.webRequest {
                 DouyinWebRepresentable(request: request, verificationVisible: importer.verificationVisible)
@@ -101,6 +102,9 @@ private struct GlassTabs: View {
             Tab("提取", systemImage: AppTab.extract.symbol, value: AppTab.extract) {
                 ExtractView()
             }
+            Tab("搜索", systemImage: AppTab.search.symbol, value: AppTab.search) {
+                PluginSearchView()
+            }
             Tab("资料库", systemImage: AppTab.library.symbol, value: AppTab.library) {
                 LibraryView()
             }
@@ -120,6 +124,7 @@ private struct FallbackTabs: View {
             SXBackground()
             switch shell.tab {
             case .extract: ExtractView()
+            case .search: PluginSearchView()
             case .library: LibraryView()
             case .playlists: PlaylistsView()
             }
