@@ -26,8 +26,8 @@ jobs:
         timeout-minutes: 8
         run: |
           set -euo pipefail
-          # Plugin-engine tests skip themselves when CI=true. This kill is the
-          # backstop so a stuck JavaScriptCore thread cannot hold the runner.
+          # JavaScriptCore tests run here. The kill is the backstop so a stuck
+          # plugin thread cannot hold the runner.
           python3 - << 'PY'
           import os, signal, subprocess, sys
           proc = subprocess.Popen(

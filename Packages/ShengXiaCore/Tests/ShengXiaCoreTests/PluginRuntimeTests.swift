@@ -137,18 +137,49 @@ final class PluginRuntimeTests: XCTestCase {
         XCTAssertTrue(json.contains("function"))
     }
 
+    func testDefaultExportSearchIsFound() async throws {
+        let engine = try makeEngine(files: [
+            "index.js": """
+            export default {
+              search: async function () { return { tracks: [{ id: "1", name: "晴天" }] }; }
+            };
+            """
+        ], network: [])
+        XCTAssertTrue(engine.exports().contains("search"))
+        let json = try await engine.call("search", json: #"{"query":"晴天","kind":"tracks","offset":0}"#)
+        XCTAssertFalse(PluginMessages.isJunk(json))
+        XCTAssertTrue(json.contains("晴天"))
+    }
+
+    func testThrownUndefinedBecomesChinese() async throws {
+        let engine = try makeEngine(files: [
+            "index.js": """
+            export async function search() { throw undefined; }
+            """
+        ], network: [])
+        do {
+            _ = try await engine.call("search")
+            XCTFail("抛出 undefined 应该失败")
+        } catch let error as PluginCallError {
+            let raw: String
+            switch error {
+            case .script(let message): raw = message
+            case .failed(let message, _): raw = message
+            case .timeout: raw = "超时了，稍后再试。"
+            }
+            XCTAssertFalse(PluginMessages.isJunk(raw), raw)
+            let shown = PluginMessages.userFacing(raw, plugin: "示例")
+            XCTAssertTrue(PluginMessages.containsChinese(shown), shown)
+            XCTAssertTrue(shown.contains("示例"))
+            XCTAssertFalse(shown.contains("undefined"))
+        }
+    }
+
     private func makeEngine(
         files: [String: String],
         network: [String],
         urlProtocol: AnyClass? = nil
     ) throws -> PluginEngine {
-        // JavaScriptCore on the plugin thread deadlocked swift test on the GitHub
-        // macOS runner (runs 43466831074, 43468289028, and 43470465973). In-process
-        // timeouts never returned, so CI skips every test that starts an engine.
-        // Zip parsing and the network allowlist still run. Local `swift test` does too.
-        if ProcessInfo.processInfo.environment["CI"] == "true" {
-            throw XCTSkip("CI 不启动插件引擎：JavaScriptCore 线程会把 swift test 卡死。")
-        }
         return try PluginEngine(
             files: files,
             entry: "index.js",

@@ -18,11 +18,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/giaotom/shengxia/releases/download/v2.2.0/ShengXia-2.2.0-unsigned.ipa"><img alt="下载 ShengXia 2.2.0 未签名 IPA" src="https://img.shields.io/badge/下载-ShengXia--2.2.0--unsigned.ipa-C23A2E?style=for-the-badge"></a>
+  <a href="https://github.com/giaotom/shengxia/releases/download/v2.2.1/ShengXia-2.2.1-unsigned.ipa"><img alt="下载 ShengXia 2.2.1 未签名 IPA" src="https://img.shields.io/badge/下载-ShengXia--2.2.1--unsigned.ipa-C23A2E?style=for-the-badge"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/giaotom/shengxia/releases/tag/v2.2.0">发布页 v2.2.0</a>
+  <a href="https://github.com/giaotom/shengxia/releases/tag/v2.2.1">发布页 v2.2.1</a>
   · 简体中文 · 只做 iPhone · 没有服务器，也没有账号
 </p>
 
@@ -90,14 +90,14 @@ iOS 26 用系统的 Liquid Glass：底部是悬浮的玻璃标签栏，迷你播
 
 ## 📲 用 Sideloadly 装到 iPhone
 
-已签名的包不会放上来。[v2.2.0 发布页](https://github.com/giaotom/shengxia/releases/tag/v2.2.0) 里的 `ShengXia-2.2.0-unsigned.ipa` 没有签名，Sideloadly 会用你自己的 Apple ID 重新签名。同一页还有图标和 `SHA256SUMS.txt`。
+已签名的包不会放上来。[v2.2.1 发布页](https://github.com/giaotom/shengxia/releases/tag/v2.2.1) 里的 `ShengXia-2.2.1-unsigned.ipa` 没有签名，Sideloadly 会用你自己的 Apple ID 重新签名。同一页还有图标和 `SHA256SUMS.txt`。
 
 免费 Apple ID 的描述文件大约 **7 天**过期，到期后再插上电脑签一次。免费账号同时能挂的自签 App 很少，个人用一台手机足够。
 
 1. 从 [sideloadly.io](https://sideloadly.io) 安装 Sideloadly。Windows 还需要微软商店里的「Apple 设备」，或 iTunes，电脑才认得到手机。
 2. 用数据线连接 iPhone，在手机上点「信任」。
 3. 打开 Sideloadly，登录你的 Apple ID。开了双重认证时，去 [appleid.apple.com](https://appleid.apple.com) 生成 App 专用密码，不要填账号的主密码。
-4. 把 `ShengXia-2.2.0-unsigned.ipa` 拖进去。Bundle ID 保持 `com.giaotom.shengxia` 即可。点 Start。
+4. 把 `ShengXia-2.2.1-unsigned.ipa` 拖进去。Bundle ID 保持 `com.giaotom.shengxia` 即可。点 Start。
 5. iOS 16 及以上打开开发者模式：设置 → 隐私与安全性 → 开发者模式，按提示重启。
 6. 设置 → 通用 → VPN 与设备管理，信任这个 Apple ID 的证书。
 7. 打开「声匣」。开始播放之后可以锁屏，不要把 App 从后台划掉，锁屏控制才会留着。
@@ -115,6 +115,8 @@ shengxia://extract?text=这里放视频链接
 设置里的「音乐插件」可以安装 [MyGo Music](https://github.com/egoist/mygo-music) 这一路的 JavaScript 插件。插件**不在安装包里**。点目录里的「安装」，声匣才去原作者的 GitHub 仓库下载。也可以自己贴仓库地址、zip 或单个 `.js`。
 
 装好以后打开开关，在同一页搜索。每个已启用的插件是一个标签。点「播放」用插件返回的地址直接听，点「保存」把音频下到资料库，新保存的显示名仍然只留 10 个字。插件如果给了歌词，播放页的更多菜单里可以看。歌单编号可以导入到声匣自己的歌单，一次最多 12 首。
+
+2.2.0 在真机上搜索时，标签下面和安装按钮下面会显示 `undefined`，任何插件都没有结果。2.2.1 修好了：那是打包阶段把「没有错误记录」读成了 JavaScript 的 `undefined`。现在失败时会写明是哪一只插件，不再把 `undefined`、`null` 或 `[object Object]` 显示出来。
 
 目录里只放了这次核对时，搜索（或未登录时的首页）和播放都拿到了音频的来源。网易云、QQ 音乐各有两只插件，id 相同，会分开安装。酷狗概念版设置里的「每日 VIP」是插件自己去问酷狗，声匣没有再加一层会员逻辑。哔哩哔哩只播它直接给出的音频地址，需要 ffmpeg 的音质不会播。
 

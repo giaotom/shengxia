@@ -97,7 +97,7 @@ final class PluginCenter: ObservableObject {
             adopt(bundle, source: text)
             notice = "已安装「\(bundle.manifest.name)」。新安装的插件是关的，打开开关后再搜。更新会保留原来的开关。"
         } catch {
-            notice = error.localizedDescription
+            notice = Self.spoken(error, plugin: "")
         }
     }
 
@@ -130,7 +130,7 @@ final class PluginCenter: ObservableObject {
             adopt(bundle, source: record.source)
             notice = same ? "「\(record.name)」已经是 \(record.version)。" : "「\(record.name)」更新到 \(bundle.manifest.version)。"
         } catch {
-            notice = error.localizedDescription
+            notice = Self.spoken(error, plugin: record.name)
         }
     }
 
@@ -149,6 +149,7 @@ final class PluginCenter: ObservableObject {
             notice = "先打开至少一个插件。"
             return
         }
+        if let notice, PluginMessages.isJunk(notice) { self.notice = nil }
         busy = "正在搜…"
         pages = [:]
         defer { busy = nil }
@@ -162,6 +163,13 @@ final class PluginCenter: ObservableObject {
                 pages[id] = page
             }
         }
+        let allFailed = enabled.allSatisfy { record in
+            guard let page = pages[record.id] else { return false }
+            return page.tracks.isEmpty && page.playlists.isEmpty && page.message != nil
+        }
+        if allFailed, let message = enabled.compactMap({ pages[$0.id]?.message }).first {
+            notice = message
+        }
     }
 
     func playHome(_ record: PluginRecord) async {
@@ -170,7 +178,7 @@ final class PluginCenter: ObservableObject {
         do {
             let engine = try engine(for: record)
             guard engine.exports().contains("home") else {
-                notice = "这个插件没有首页。"
+                notice = PluginMessages.userFacing("没有首页。", plugin: record.name)
                 return
             }
             let json = try await engine.call("home", timeout: 25)
@@ -182,7 +190,7 @@ final class PluginCenter: ObservableObject {
             pages[record.id] = PluginSearchPage(tracks: tracks)
             try await play(song, on: record)
         } catch {
-            notice = Self.describe(error)
+            notice = Self.spoken(error, plugin: record.name)
         }
     }
 
@@ -246,7 +254,7 @@ final class PluginCenter: ObservableObject {
             )
             notice = "已保存「\(DisplayTitle.shortened(song.name))」。"
         } catch {
-            notice = Self.describe(error)
+            notice = Self.spoken(error, plugin: record.name)
         }
     }
 
@@ -280,7 +288,7 @@ final class PluginCenter: ObservableObject {
             library.add(saved, to: playlist.id)
             notice = "已把 \(saved.count) 首放进歌单「\(playlist.name)」。"
         } catch {
-            notice = Self.describe(error)
+            notice = Self.spoken(error, plugin: record.name)
         }
     }
 
@@ -293,7 +301,7 @@ final class PluginCenter: ObservableObject {
         do {
             let engine = try engine(for: record)
             guard engine.exports().contains("search") else {
-                return (record.id, PluginSearchPage(message: "这个插件没有搜索。可以试「首页」。"))
+                return (record.id, PluginSearchPage(message: PluginMessages.userFacing("没有搜索。可以试首页。", plugin: record.name)))
             }
             let json = try await engine.call("search", json: PluginJSON.text(["query": query, "kind": "tracks", "offset": 0]), timeout: 30)
             var tracks = PluginJSON.songs(in: json, key: "tracks")
@@ -302,11 +310,11 @@ final class PluginCenter: ObservableObject {
             }
             let playlists = PluginJSON.songs(in: json, key: "playlists")
             if tracks.isEmpty && playlists.isEmpty {
-                return (record.id, PluginSearchPage(message: "没有结果。"))
+                return (record.id, PluginSearchPage(message: PluginMessages.userFacing("没有结果。", plugin: record.name)))
             }
             return (record.id, PluginSearchPage(tracks: tracks, playlists: playlists))
         } catch {
-            return (record.id, PluginSearchPage(message: Self.describe(error)))
+            return (record.id, PluginSearchPage(message: Self.spoken(error, plugin: record.name)))
         }
     }
 
@@ -412,7 +420,7 @@ final class PluginCenter: ObservableObject {
                 let json = try await engine.call("stream", json: PluginJSON.text(["id": id, "quality": quality]), timeout: 25)
                 if let stream = RemoteStream(json: json) { return stream }
             } catch {
-                last = describe(error)
+                last = plain(error)
             }
         }
         throw PluginInstallError.message(last)
@@ -428,15 +436,24 @@ final class PluginCenter: ObservableObject {
         "plugin:\(record.id):\(song.id)"
     }
 
-    private static func describe(_ error: Error) -> String {
+    static func spoken(_ error: Error, plugin: String) -> String {
+        PluginMessages.userFacing(plain(error), plugin: plugin)
+    }
+
+    private static func plain(_ error: Error) -> String {
+        let text: String
         if let error = error as? PluginCallError {
             switch error {
-            case .timeout: return "插件超时了，稍后再试。"
-            case .script(let message): return message
-            case .failed(let message, _): return message
+            case .timeout: text = "超时了，稍后再试。"
+            case .script(let message): text = message
+            case .failed(let message, _): text = message
             }
+        } else if let error = error as? LocalizedError, let description = error.errorDescription, !description.isEmpty {
+            text = description
+        } else {
+            text = error.localizedDescription
         }
-        return error.localizedDescription
+        return PluginMessages.isJunk(text) ? "出错了，没有返回可以阅读的说明。" : text
     }
 
     private static func scripts(in folder: URL) throws -> [String: String] {
@@ -463,7 +480,7 @@ final class PluginCenter: ObservableObject {
             let data = try JSONEncoder().encode(records)
             try data.write(to: Self.indexURL, options: .atomic)
         } catch {
-            notice = "插件列表没有写下来：\(error.localizedDescription)"
+            notice = "插件列表没有写下来：\(Self.spoken(error, plugin: ""))"
         }
     }
 

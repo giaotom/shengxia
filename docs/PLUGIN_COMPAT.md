@@ -1,8 +1,18 @@
 # 插件核对
 
-核对时间：2026-11-13。
+## 2.2.1：真机上的 `undefined`
 
-这台机器是 Linux，没有 iPhone 模拟器，也没有 JavaScriptCore。下面的「通过 / 没通过」不是在声匣 App 里点出来的，也没有截图。跑法是：用和 App 里同一份 `Linker.js` 把插件收成脚本，在 Node 22 里执行；`host.crypto` 用的是 Node 的 MD5 和 AES-ECB（PKCS7）；网络用的是 Node 的 `fetch`。单元测试会在 macOS 的 JavaScriptCore 上跑引擎本身（打包、Promise、超时、隔离、`fetch` 权限），不替这些网站做一次真机播放。
+2026-11-28。v2.2.0 在 iPhone 上安装并打开 hubandad 的网易云、GentleM4dman 的哔哩哔哩、djyde 的李志之后，设置 → 音乐插件里搜索「晴天」，标签下面和安装按钮下的提示都是 `undefined`，三只插件都没有结果。
+
+原因不在这三只插件的导出。它们都是 `export async function search`。JavaScriptCore 读取一个没赋值的属性时，得到的是 JavaScript 的 `undefined`，不是 Swift 的 `nil`。`JSValue.toString()` 于是返回四个字母 `undefined`。打包器在调用 `sxBundle` 之前检查 `__sxLinkError`，这个属性在没有错误时根本不存在，检查却把它当成了错误字符串。每只插件都在搜索函数运行之前失败，所以哪一只都没有结果。安装按钮下面的提示走的是同一句错误说明。
+
+2.2.1 不再把这种空值当成错误。插件自己抛出的说明如果不可读，界面显示「插件名」加上一句中文。macOS 的测试会下载下面目录里每只插件当时的源码（有通用 Release zip 就用 zip，否则用默认分支），在 JavaScriptCore 里对「晴天」调用 `search`。通过的标准是：有曲目，或者一条能看懂的中文说明，原始说明不能是 `undefined`、`null` 或 `[object Object]`。这个测试不把「搜到了」升级成「已经在手机上播出来了」。下面 2026-11-13 的表仍然是 Node 22 上的播放核对，没有改判。
+
+同一天看到的仓库变化，还没重新做播放请求：哔哩哔哩 `plugin.json` 的版本号已是 0.5.0（上次播放核对时是 0.4.2）。AkinoKaede 的最新 Release 是 `v0.1.14`（上次核对的 zip 是 0.1.13）。声匣安装时取最新的通用 zip，所以新安装会拿到 0.1.14。
+
+## 2026-11-13 的播放核对
+
+这台机器是 Linux，没有 iPhone 模拟器，也没有 JavaScriptCore。下面的「通过 / 没通过」不是在声匣 App 里点出来的，也没有截图。跑法是：用和 App 里同一份 `Linker.js` 把插件收成脚本，在 Node 22 里执行；`host.crypto` 用的是 Node 的 MD5 和 AES-ECB（PKCS7）；网络用的是 Node 的 `fetch`。从 2.2.1 起，macOS 测试会在 JavaScriptCore 里对目录中的插件调用 `search`。那次调用不核对音频字节，也不代替真机播放。
 
 「通过」表示这次至少有一条结果返回了音频地址，并且对这个地址做了带 Range 的请求，状态是 200 或 206，类型是音频。没拿到字节的，一律不算通过，也不放进 App 里的目录。目录之外的仓库仍然可以自己贴地址安装。
 

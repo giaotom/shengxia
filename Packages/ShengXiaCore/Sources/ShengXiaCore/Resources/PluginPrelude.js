@@ -8,6 +8,11 @@ var __sxDone = false;
 var __sxResult = null;
 var __sxError = null;
 
+if (typeof globalThis === "undefined") this.globalThis = this;
+if (typeof queueMicrotask !== "function") {
+  this.queueMicrotask = function (fn) { Promise.resolve().then(fn); };
+}
+
 function __sxText(value) {
   if (value == null) return "";
   return String(value);
@@ -32,14 +37,28 @@ var host = {
     }
   },
   language: function () { return "zh-CN"; },
-  t: function (text) { return __sxTranslate(__sxText(text)); },
-  setting: function (key) { return __sxSetting(__sxText(key)) || ""; },
+  t: function (text) {
+    var key = __sxText(text);
+    var out = __sxTranslate(key);
+    if (typeof out !== "string" || out === "undefined" || out === "null") return key;
+    return out;
+  },
+  setting: function (key) {
+    var out = __sxSetting(__sxText(key));
+    if (typeof out !== "string" || out === "undefined" || out === "null") return "";
+    return out;
+  },
   openURL: function (url) { __sxOpen(__sxText(url)); },
   signInPrompt: function (prompt) { __sxSignIn(JSON.stringify(prompt || {})); },
   crypto: {
-    md5: function (text) { return __sxMD5(__sxText(text)); },
+    md5: function (text) {
+      var out = __sxMD5(__sxText(text));
+      if (typeof out !== "string" || !out || out === "undefined") throw new Error("摘要没有返回结果");
+      return out;
+    },
     aesEcbEncrypt: function (key, text) {
       var out = __sxAES(__sxText(key), __sxText(text));
+      if (typeof out !== "string" || !out || out === "undefined") throw new Error("加密没有返回结果");
       if (out.indexOf("ERR ") === 0) throw new Error(out.slice(4));
       return out;
     }
@@ -192,6 +211,72 @@ if (typeof URLSearchParams === "undefined") {
       return encodeURIComponent(pair[0]) + "=" + encodeURIComponent(pair[1]);
     }).join("&");
   };
+  this.URLSearchParams = URLSearchParams;
+}
+if (typeof URL !== "function") {
+  function URL(input, base) {
+    var text = String(input == null ? "" : input);
+    if (base && !/^[a-z][a-z0-9+.-]*:/i.test(text)) {
+      var root = String(base);
+      if (text.slice(0, 2) === "//") text = root.slice(0, root.indexOf(":")) + ":" + text;
+      else if (text.charAt(0) === "/") text = root.replace(/^(https?:\/\/[^/]+).*$/, "$1") + text;
+      else if (text.charAt(0) === "?") text = root.replace(/[?#].*$/, "") + text;
+      else if (text.charAt(0) === "#") text = root.replace(/#.*$/, "") + text;
+      else text = root.replace(/[^/]*$/, "") + text;
+    }
+    var match = /^([a-z][a-z0-9+.-]*:)\/\/([^/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/i.exec(text);
+    if (!match) throw new TypeError("无效的网址");
+    this.protocol = match[1].toLowerCase();
+    this.host = match[2];
+    this.hostname = match[2].replace(/:\d+$/, "");
+    this.port = (match[2].match(/:(\d+)$/) || [])[1] || "";
+    this.pathname = match[3] || "/";
+    this.search = match[4] || "";
+    this.hash = match[5] || "";
+    this.href = this.protocol + "//" + this.host + this.pathname + this.search + this.hash;
+    this.origin = this.protocol + "//" + this.host;
+    this.searchParams = new URLSearchParams(this.search);
+  }
+  URL.prototype.toString = function () { return this.href; };
+  this.URL = URL;
+}
+if (typeof Headers !== "function") {
+  function Headers(init) {
+    this._map = {};
+    var self = this;
+    if (init && typeof init.forEach === "function") init.forEach(function (value, key) { self.set(key, value); });
+    else if (init) Object.keys(init).forEach(function (key) { self.set(key, init[key]); });
+  }
+  Headers.prototype.set = function (key, value) { this._map[String(key).toLowerCase()] = String(value); };
+  Headers.prototype.append = function (key, value) {
+    var name = String(key).toLowerCase();
+    this._map[name] = this._map[name] ? this._map[name] + ", " + String(value) : String(value);
+  };
+  Headers.prototype.get = function (key) {
+    var name = String(key).toLowerCase();
+    return Object.prototype.hasOwnProperty.call(this._map, name) ? this._map[name] : null;
+  };
+  Headers.prototype.has = function (key) { return this.get(key) != null; };
+  Headers.prototype.forEach = function (fn) {
+    var map = this._map;
+    Object.keys(map).forEach(function (key) { fn(map[key], key); });
+  };
+  Headers.prototype.getSetCookie = function () {
+    var value = this.get("set-cookie");
+    return value ? String(value).split(/,\s*(?=[A-Za-z0-9_-]+=)/) : [];
+  };
+  this.Headers = Headers;
+}
+if (typeof Request !== "function") {
+  function Request(input, init) {
+    init = init || {};
+    this.url = typeof input === "string" ? input : (input && input.url) || String(input);
+    this.method = String(init.method || (input && input.method) || "GET").toUpperCase();
+    this.headers = init.headers || (input && input.headers) || {};
+    this.body = init.body != null ? init.body : (input && input.body);
+    this.signal = init.signal || (input && input.signal) || null;
+  }
+  this.Request = Request;
 }
 
 function BufferFrom(input, encoding) {
@@ -275,15 +360,18 @@ function __sxHeaderObject(headers) {
 
 function fetch(input, init) {
   init = init || {};
-  var url = typeof input === "string" ? input : (input && input.url) || String(input);
-  if (init.signal && init.signal.aborted) return Promise.reject(new Error("aborted"));
-  var method = (init.method || "GET").toUpperCase();
-  var headers = __sxHeaderObject(init.headers);
+  var request = input && typeof input === "object" ? input : null;
+  var url = typeof input === "string" ? input : (request && request.url) || String(input);
+  var method = String(init.method || (request && request.method) || "GET").toUpperCase();
+  var headers = __sxHeaderObject(init.headers || (request && request.headers));
+  var signal = init.signal || (request && request.signal);
+  if (signal && signal.aborted) return Promise.reject(new Error("aborted"));
+  var payload = init.body != null ? init.body : (request && request.body);
   var body = null;
-  if (init.body != null) {
-    if (typeof init.body === "string") body = init.body;
-    else if (typeof init.body.toString === "function" && init.body.constructor && init.body.constructor.name === "URLSearchParams") body = init.body.toString();
-    else body = String(init.body);
+  if (payload != null) {
+    if (typeof payload === "string") body = payload;
+    else if (typeof payload.toString === "function" && payload.constructor && payload.constructor.name === "URLSearchParams") body = payload.toString();
+    else body = String(payload);
   }
   return new Promise(function (resolve, reject) {
     var id = __sxReqSeq++;
@@ -313,6 +401,26 @@ function __sxFinish(id, status, headersJson, bodyBase64, error) {
         var keys = Object.keys(headerMap);
         for (var i = 0; i < keys.length; i++) if (keys[i].toLowerCase() === want) return headerMap[keys[i]];
         return null;
+      },
+      forEach: function (fn) {
+        var keys = Object.keys(headerMap);
+        for (var i = 0; i < keys.length; i++) fn(headerMap[keys[i]], keys[i].toLowerCase());
+      },
+      getSetCookie: function () {
+        var value = this.get("set-cookie");
+        return value ? String(value).split(/,\s*(?=[A-Za-z0-9_-]+=)/) : [];
+      },
+      entries: function () {
+        var self = this;
+        var keys = Object.keys(headerMap);
+        var index = 0;
+        return {
+          next: function () {
+            if (index >= keys.length) return { done: true };
+            var key = keys[index++];
+            return { done: false, value: [key, self.get(key)] };
+          }
+        };
       }
     },
     text: function () { return Promise.resolve(__sxUtf8FromBytes(bytes)); },
@@ -510,13 +618,32 @@ __sxBuiltins.webdav = {
   }
 };
 
+function __sxMessage(error) {
+  var text = "";
+  if (typeof error === "string") text = error;
+  else if (error && typeof error.message === "string") text = error.message;
+  if (!text && error && typeof error.toString === "function") {
+    try { text = String(error.toString()); } catch (e) { text = ""; }
+  }
+  text = String(text == null ? "" : text).replace(/^\s+|\s+$/g, "");
+  if (!text || text === "undefined" || text === "null" || text === "[object Object]" || text === "Error: undefined" || text === "Error: null") {
+    return "插件出错了，没有返回可以阅读的说明。";
+  }
+  return text;
+}
+
 function __sxInvoke(name, json) {
   var gen = ++__sxGen;
   __sxDone = false;
   __sxResult = null;
   __sxError = null;
   Promise.resolve().then(function () {
-    var fn = __sxExports[name];
+    var fn = __sxExports && __sxExports[name];
+    if (typeof fn !== "function" && __sxExports && __sxExports["default"]) {
+      var inner = __sxExports["default"];
+      if (inner && inner["default"]) inner = inner["default"];
+      if (inner && typeof inner[name] === "function") fn = inner[name];
+    }
     if (typeof fn !== "function") {
       var missing = new Error("这个插件没有「" + name + "」");
       missing.code = "unsupported";
@@ -525,16 +652,29 @@ function __sxInvoke(name, json) {
     return fn(json ? JSON.parse(json) : undefined);
   }).then(function (value) {
     if (gen !== __sxGen) return;
-    __sxResult = JSON.stringify(value === undefined ? null : value);
+    var packed = JSON.stringify(value === undefined ? null : value);
+    if (typeof packed !== "string" || packed === "undefined" || packed === "null") {
+      __sxError = JSON.stringify({ message: "插件没有返回内容", code: "" });
+    } else __sxResult = packed;
     __sxDone = true;
   }, function (error) {
     if (gen !== __sxGen) return;
-    __sxError = JSON.stringify({
-      message: String(error && (error.message || error) || error),
-      code: (error && error.code) || ""
-    });
+    var code = error && error.code != null && String(error.code) !== "undefined" ? String(error.code) : "";
+    __sxError = JSON.stringify({ message: __sxMessage(error), code: code });
     __sxDone = true;
   });
+}
+
+function __sxLiftExports() {
+  var box = __sxExports;
+  if (!box || typeof box !== "object") return;
+  var inner = box["default"];
+  if (inner && typeof inner === "object" && inner["default"] && typeof inner["default"] === "object") inner = inner["default"];
+  if (!inner || typeof inner !== "object") return;
+  var names = ["search", "stream", "lyrics", "home", "playlist", "album", "artist", "suggest", "browse", "recent"];
+  for (var i = 0; i < names.length; i++) {
+    if (typeof box[names[i]] !== "function" && typeof inner[names[i]] === "function") box[names[i]] = inner[names[i]];
+  }
 }
 
 function __sxCommonJS(source) {

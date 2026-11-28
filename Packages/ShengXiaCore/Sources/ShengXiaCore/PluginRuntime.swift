@@ -171,34 +171,75 @@ enum PluginAssets {
     }
 }
 
+public enum PluginMessages {
+    public static func isJunk(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return true }
+        switch trimmed.lowercased() {
+        case "undefined", "null", "[object object]", "error: undefined", "error: null":
+            return true
+        default:
+            return false
+        }
+    }
+
+    public static func containsChinese(_ text: String) -> Bool {
+        text.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) }
+    }
+
+    public static func userFacing(_ raw: String, plugin: String) -> String {
+        let name = plugin.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = isJunk(trimmed) ? "出错了，没有返回可以阅读的说明。" : trimmed
+        if name.isEmpty || body.contains(name) { return body }
+        return "「\(name)」\(body)"
+    }
+
+    static func exceptionText(_ value: JSValue?) -> String? {
+        guard let value, !value.isUndefined, !value.isNull else { return nil }
+        let raw = (value.toString() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if isJunk(raw) { return "脚本出错了，没有返回可以阅读的说明。" }
+        return raw
+    }
+
+    /// Missing properties are the JavaScript value `undefined`. `toString()` of that
+    /// value is the word "undefined", which is not a recorded error.
+    static func storedError(_ value: JSValue?) -> String? {
+        guard let value, !value.isUndefined, !value.isNull else { return nil }
+        let raw = (value.toString() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if isJunk(raw) { return nil }
+        return raw
+    }
+}
+
 enum PluginLinker {
     static func bundle(files: [String: String], entry: String) throws -> String {
         let linker = PluginAssets.text(named: "Linker")
         guard !linker.isEmpty else { throw PluginCallError.script("插件打包器没有放进 App（\(PluginEngine.bundleListing())）") }
         let context = JSContext()!
         context.exceptionHandler = { _, value in
-            context.setObject(value?.toString() ?? "打包失败", forKeyedSubscript: "__sxLinkError" as NSString)
+            guard let text = PluginMessages.exceptionText(value) else { return }
+            context.setObject(text, forKeyedSubscript: "__sxLinkError" as NSString)
         }
-        context.exception = nil
         context.evaluateScript(linker)
-        if let error = context.objectForKeyedSubscript("__sxLinkError")?.toString(), !error.isEmpty {
+        if let error = PluginMessages.storedError(context.objectForKeyedSubscript("__sxLinkError")) {
             throw PluginCallError.script(error)
         }
         let object = JSValue(newObjectIn: context)!
         for (path, source) in files {
             object.setObject(source, forKeyedSubscript: path as NSString)
         }
-        context.exception = nil
-        guard let function = context.objectForKeyedSubscript("sxBundle"),
-              let result = function.call(withArguments: [object, entry]),
-              !result.isUndefined, !result.isNull else {
-            let error = context.exception?.toString() ?? context.objectForKeyedSubscript("__sxLinkError")?.toString() ?? "打包失败"
+        guard let function = context.objectForKeyedSubscript("sxBundle") else {
+            throw PluginCallError.script("打包器没有准备好")
+        }
+        let result = function.call(withArguments: [object, entry])
+        if let error = PluginMessages.storedError(context.objectForKeyedSubscript("__sxLinkError")) {
             throw PluginCallError.script(error)
         }
-        if let error = context.exception?.toString() {
-            throw PluginCallError.script(error)
+        guard let result, !result.isUndefined, !result.isNull, let bundled = result.toString(), !PluginMessages.isJunk(bundled) else {
+            throw PluginCallError.script("打包失败")
         }
-        return result.toString()
+        return bundled
     }
 }
 
@@ -214,6 +255,7 @@ public final class PluginEngine: @unchecked Sendable {
     fileprivate var context: JSContext?
     private var session: URLSession!
     private var nextBodyLimit = 4_000_000
+    private var scriptFault: String?
 
     public init(
         files: [String: String],
@@ -314,9 +356,9 @@ public final class PluginEngine: @unchecked Sendable {
     private func install(program: String, directory: String) throws {
         guard let context = JSContext() else { throw PluginCallError.script("JavaScript 引擎没有起来") }
         self.context = context
-        var scriptError: String?
-        context.exceptionHandler = { _, value in
-            scriptError = value?.toString()
+        context.exceptionHandler = { [weak self] _, value in
+            guard let text = PluginMessages.exceptionText(value) else { return }
+            self?.scriptFault = text
         }
         let bridge = PluginBridge(engine: self)
         context.setObject(bridge.storageGet, forKeyedSubscript: "__sxStorageGet" as NSString)
@@ -338,23 +380,32 @@ public final class PluginEngine: @unchecked Sendable {
         guard !prelude.isEmpty else {
             throw PluginCallError.script("插件运行时没有放进 App（\(Self.bundleListing())）")
         }
-        context.evaluateScript(prelude)
-        if let scriptError { throw PluginCallError.script(scriptError) }
-        context.evaluateScript(program)
-        if let scriptError { throw PluginCallError.script(scriptError) }
+        try pump(context, prelude)
+        try pump(context, program)
+        try pump(context, "__sxLiftExports();")
         let exported = context.evaluateScript("typeof __sxExports")?.toString()
         if exported != "object" { throw PluginCallError.script("插件没有导出函数") }
     }
 
+    private func pump(_ context: JSContext, _ source: String) throws {
+        scriptFault = nil
+        context.evaluateScript(source)
+        if let fault = takeFault() { throw PluginCallError.script(fault) }
+    }
+
+    private func takeFault() -> String? {
+        let fault = scriptFault
+        scriptFault = nil
+        return fault
+    }
+
     private func callOnThread(name: String, json: String?, timeout: TimeInterval) throws -> String {
         guard let context else { throw PluginCallError.script("插件还没有装好") }
+        scriptFault = nil
         context.exception = nil
         let argument = json.map(Self.jsString) ?? "null"
         context.evaluateScript("__sxInvoke(\(Self.jsString(name)), \(argument));")
-        if let exception = context.exception?.toString() {
-            context.exception = nil
-            throw PluginCallError.script(exception)
-        }
+        if let fault = takeFault() { throw PluginCallError.script(fault) }
         let deadline = Date().addingTimeInterval(timeout)
         while context.objectForKeyedSubscript("__sxDone")?.toBool() != true {
             if Date() >= deadline {
@@ -362,22 +413,33 @@ public final class PluginEngine: @unchecked Sendable {
                 throw PluginCallError.timeout
             }
             thread.drain()
+            if context.objectForKeyedSubscript("__sxDone")?.toBool() == true { break }
+            if let fault = takeFault() { throw PluginCallError.script(fault) }
             context.evaluateScript("void 0")
             if context.objectForKeyedSubscript("__sxDone")?.toBool() == true { break }
+            if let fault = takeFault() { throw PluginCallError.script(fault) }
             Thread.sleep(forTimeInterval: 0.01)
         }
         if let errorValue = context.objectForKeyedSubscript("__sxError"), errorValue.isString, let text = errorValue.toString() {
             throw Self.pluginError(from: text)
         }
-        return context.objectForKeyedSubscript("__sxResult")?.toString() ?? "null"
+        guard let result = context.objectForKeyedSubscript("__sxResult"),
+              result.isString,
+              let text = result.toString(),
+              !PluginMessages.isJunk(text) else {
+            throw PluginCallError.failed(message: "插件没有返回内容", code: "")
+        }
+        return text
     }
 
     private static func pluginError(from text: String) -> PluginCallError {
         guard let data = text.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return .failed(message: text, code: "")
+            let message = PluginMessages.isJunk(text) ? "插件出错了，没有返回可以阅读的说明。" : text
+            return .failed(message: message, code: "")
         }
-        let message = object["message"] as? String ?? text
+        let raw = object["message"] as? String ?? text
+        let message = PluginMessages.isJunk(raw) ? "插件出错了，没有返回可以阅读的说明。" : raw
         let code = object["code"] as? String ?? ""
         return .failed(message: message, code: code)
     }
@@ -499,37 +561,37 @@ public final class PluginEngine: @unchecked Sendable {
 
 private final class PluginBridge {
     weak var engine: PluginEngine?
-    let storageGet: @convention(block) (String) -> String?
+    let storageGet: @convention(block) (String) -> NSString
     let storageSet: @convention(block) (String, String) -> Void
     let storageRemove: @convention(block) (String) -> Void
-    let setting: @convention(block) (String) -> String
-    let translate: @convention(block) (String) -> String
-    let md5: @convention(block) (String) -> String
-    let aes: @convention(block) (String, String) -> String
+    let setting: @convention(block) (String) -> NSString
+    let translate: @convention(block) (String) -> NSString
+    let md5: @convention(block) (String) -> NSString
+    let aes: @convention(block) (String, String) -> NSString
     let open: @convention(block) (String) -> Void
     let log: @convention(block) (String, String) -> Void
     let signIn: @convention(block) (String) -> Void
     let webSignIn: @convention(block) (Int, String) -> Void
     let fetch: @convention(block) (Int, String) -> Void
     let schedule: @convention(block) (Int, Double) -> Void
-    let builtin: @convention(block) (String) -> String?
+    let builtin: @convention(block) (String) -> NSString
 
     init(engine: PluginEngine) {
         self.engine = engine
         let memory = engine.memory
         let vendors = engine.vendors
-        storageGet = { memory.getStorage($0) }
+        storageGet = { NSString(string: memory.getStorage($0) ?? "") }
         storageSet = { memory.setStorage($0, $1) }
         storageRemove = { memory.removeStorage($0) }
-        setting = { memory.setting($0) }
-        translate = { memory.phrase($0) }
-        md5 = { PluginCrypto.md5($0) }
+        setting = { NSString(string: memory.setting($0)) }
+        translate = { NSString(string: memory.phrase($0)) }
+        md5 = { NSString(string: PluginCrypto.md5($0)) }
         aes = { key, text in
             switch PluginCrypto.aesECB(key: key, text: text) {
-            case .success(let hex): return hex
+            case .success(let hex): return NSString(string: hex)
             case .failure(let error):
-                if case .failed(let message, _) = error { return "ERR \(message)" }
-                return "ERR AES"
+                if case .failed(let message, _) = error { return NSString(string: "ERR \(message)") }
+                return NSString(string: "ERR AES")
             }
         }
         open = { [weak engine] url in
@@ -553,7 +615,7 @@ private final class PluginBridge {
                 }
             }
         }
-        builtin = { vendors[$0] }
+        builtin = { NSString(string: vendors[$0] ?? "") }
     }
 }
 

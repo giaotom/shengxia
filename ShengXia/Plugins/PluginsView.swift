@@ -69,7 +69,7 @@ struct PluginsView: View {
             .sxGlassButton(prominent: true)
             .disabled(plugins.busy != nil)
             if let notice = plugins.notice {
-                Text(notice)
+                Text(PluginMessages.userFacing(notice, plugin: ""))
                     .font(.footnote)
                     .foregroundStyle(SX.ink.opacity(0.75))
             }
@@ -115,7 +115,9 @@ struct PluginsView: View {
         let id = currentID
         if let page = plugins.pages[id] {
             if let message = page.message {
-                Text(message).font(.footnote).foregroundStyle(SX.ink.opacity(0.7))
+                Text(PluginMessages.userFacing(message, plugin: plugins.records.first { $0.id == id }?.name ?? ""))
+                    .font(.footnote)
+                    .foregroundStyle(SX.ink.opacity(0.7))
             }
             ForEach(page.tracks) { song in
                 VStack(alignment: .leading, spacing: 6) {
@@ -235,7 +237,7 @@ struct PluginsView: View {
                 shell.showSettings = false
                 shell.showPlayer = true
             } catch {
-                plugins.notice = error.localizedDescription
+                plugins.notice = PluginCenter.spoken(error, plugin: record.name)
             }
         }
     }
