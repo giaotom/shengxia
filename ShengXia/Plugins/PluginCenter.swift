@@ -720,7 +720,7 @@ final class PluginCenter: ObservableObject {
                 let json = try await traced(record, engine, "stream", json: PluginJSON.text(["id": id, "quality": quality]), timeout: 25)
                 if let stream = RemoteStream(json: json) { return stream }
             } catch {
-                last = plain(error)
+                last = Self.plain(error)
             }
         }
         throw PluginInstallError.message(last)
