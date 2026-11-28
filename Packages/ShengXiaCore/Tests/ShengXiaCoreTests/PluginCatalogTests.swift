@@ -194,7 +194,7 @@ final class PluginCatalogTests: XCTestCase {
                 var phrases: [String: String] = [:]
                 if let localeURL = rawURL(repo: repo, branch: branch, path: "locales/zh-CN.json"),
                    let locale = try? await data(localeURL) {
-                    phrases = phrases(from: locale)
+                    phrases = localePhrases(locale)
                 }
                 return Loaded(files: files, entry: parsed.entry, network: parsed.network, phrases: phrases)
             } catch {
@@ -227,7 +227,7 @@ final class PluginCatalogTests: XCTestCase {
                 files[relative] = text
             }
             if (relative as NSString).lastPathComponent == "zh-CN.json" {
-                phrases = phrases(from: bytes)
+                phrases = localePhrases(bytes)
             }
         }
         guard files[parsed.entry] != nil else { throw ProbeFailure("找不到入口 \(parsed.entry)") }
@@ -244,8 +244,8 @@ final class PluginCatalogTests: XCTestCase {
         return Manifest(entry: entry, network: permissions?["network"] as? [String] ?? [])
     }
 
-    private static func phrases(from data: Data) -> [String: String] {
-        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
+    private static func localePhrases(_ data: Data) -> [String: String] {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
         var phrases: [String: String] = [:]
         for (key, value) in object {
             if let text = value as? String { phrases[key] = text }
