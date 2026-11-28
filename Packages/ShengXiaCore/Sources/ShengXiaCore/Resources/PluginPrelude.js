@@ -181,20 +181,40 @@ if (typeof AbortController === "undefined") {
   }
   AbortController.prototype.abort = function () { this.signal.aborted = true; };
 }
-if (typeof URLSearchParams === "undefined") {
+function __sxInstallURLSearchParams() {
   function URLSearchParams(init) {
     this._pairs = [];
+    if (init == null || init === "") return;
     if (typeof init === "string") {
       var query = init.charAt(0) === "?" ? init.slice(1) : init;
-      if (query) {
-        var parts = query.split("&");
-        for (var i = 0; i < parts.length; i++) {
-          var cut = parts[i].indexOf("=");
-          var k = cut < 0 ? parts[i] : parts[i].slice(0, cut);
-          var v = cut < 0 ? "" : parts[i].slice(cut + 1);
-          this._pairs.push([decodeURIComponent(k), decodeURIComponent(v)]);
-        }
+      if (!query) return;
+      var parts = query.split("&");
+      for (var i = 0; i < parts.length; i++) {
+        if (!parts[i]) continue;
+        var cut = parts[i].indexOf("=");
+        var k = cut < 0 ? parts[i] : parts[i].slice(0, cut);
+        var v = cut < 0 ? "" : parts[i].slice(cut + 1);
+        try { this._pairs.push([decodeURIComponent(k.replace(/\+/g, " ")), decodeURIComponent(v.replace(/\+/g, " "))]); }
+        catch (e) { this._pairs.push([k, v]); }
       }
+      return;
+    }
+    if (Array.isArray(init)) {
+      for (var a = 0; a < init.length; a++) {
+        var pair = init[a];
+        if (!pair || pair.length < 2) continue;
+        this._pairs.push([String(pair[0]), String(pair[1])]);
+      }
+      return;
+    }
+    if (typeof init.forEach === "function") {
+      var self = this;
+      init.forEach(function (value, key) { self._pairs.push([String(key), String(value)]); });
+      return;
+    }
+    if (typeof init === "object") {
+      var keys = Object.keys(init);
+      for (var n = 0; n < keys.length; n++) this._pairs.push([String(keys[n]), String(init[keys[n]])]);
     }
   }
   URLSearchParams.prototype.append = function (k, v) { this._pairs.push([String(k), String(v)]); };
@@ -202,17 +222,36 @@ if (typeof URLSearchParams === "undefined") {
     this._pairs = this._pairs.filter(function (pair) { return pair[0] !== String(k); });
     this.append(k, v);
   };
+  URLSearchParams.prototype.delete = function (k) {
+    var name = String(k);
+    this._pairs = this._pairs.filter(function (pair) { return pair[0] !== name; });
+  };
   URLSearchParams.prototype.get = function (k) {
     for (var i = 0; i < this._pairs.length; i++) if (this._pairs[i][0] === String(k)) return this._pairs[i][1];
     return null;
+  };
+  URLSearchParams.prototype.has = function (k) { return this.get(k) != null; };
+  URLSearchParams.prototype.forEach = function (fn) {
+    for (var i = 0; i < this._pairs.length; i++) fn(this._pairs[i][1], this._pairs[i][0]);
   };
   URLSearchParams.prototype.toString = function () {
     return this._pairs.map(function (pair) {
       return encodeURIComponent(pair[0]) + "=" + encodeURIComponent(pair[1]);
     }).join("&");
   };
-  this.URLSearchParams = URLSearchParams;
+  var root = typeof globalThis === "object" && globalThis ? globalThis : this;
+  root.URLSearchParams = URLSearchParams;
 }
+function __sxParamsAcceptPairs(Ctor) {
+  try {
+    var pairs = new Ctor([["s", "晴天"], ["type", "1"]]).toString();
+    var objectForm = new Ctor({ params: "abc" }).toString();
+    return pairs.indexOf("s=") >= 0 && pairs.indexOf("type=1") >= 0 && objectForm.indexOf("params=abc") >= 0;
+  } catch (e) {
+    return false;
+  }
+}
+if (typeof URLSearchParams !== "function" || !__sxParamsAcceptPairs(URLSearchParams)) __sxInstallURLSearchParams();
 if (typeof URL !== "function") {
   function URL(input, base) {
     var text = String(input == null ? "" : input);
@@ -235,7 +274,23 @@ if (typeof URL !== "function") {
     this.hash = match[5] || "";
     this.href = this.protocol + "//" + this.host + this.pathname + this.search + this.hash;
     this.origin = this.protocol + "//" + this.host;
-    this.searchParams = new URLSearchParams(this.search);
+    var params = new URLSearchParams(this.search);
+    var self = this;
+    function refresh() {
+      var query = params.toString();
+      self.search = query ? "?" + query : "";
+      self.href = self.protocol + "//" + self.host + self.pathname + self.search + (self.hash || "");
+    }
+    ["append", "set", "delete"].forEach(function (name) {
+      var original = params[name];
+      if (typeof original !== "function") return;
+      params[name] = function () {
+        var value = original.apply(params, arguments);
+        refresh();
+        return value;
+      };
+    });
+    this.searchParams = params;
   }
   URL.prototype.toString = function () { return this.href; };
   this.URL = URL;

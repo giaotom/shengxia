@@ -222,7 +222,7 @@ struct TrimEditor: View {
             .fill(Color.white)
             .overlay(Circle().strokeBorder(SX.cinnabar, lineWidth: 2))
             .frame(width: 22, height: 22)
-            .offset(x: CGFloat(time / duration) * width - 11)
+            .offset(x: duration > 0 ? CGFloat(time / duration) * width - 11 : -11)
             .shadow(color: .black.opacity(0.2), radius: 3, y: 1)
     }
 

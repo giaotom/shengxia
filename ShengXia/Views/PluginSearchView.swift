@@ -23,6 +23,11 @@ struct PluginSearchView: View {
                 .padding(.top, 12)
                 .padding(.bottom, 28)
             }
+            .refreshable {
+                let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { return }
+                await plugins.search(query: text)
+            }
             .background(SXBackground())
             .scrollDismissesKeyboard(.interactively)
             .navigationBarTitleDisplayMode(.inline)
@@ -64,13 +69,42 @@ struct PluginSearchView: View {
 
     private var searchCard: some View {
         card {
-            TextField("歌名、歌手或电台", text: $query)
-                .focused($focused)
-                .textInputAutocapitalization(.never)
-                .submitLabel(.search)
-                .padding(12)
-                .background(SX.paper, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .onSubmit { runSearch() }
+            HStack(spacing: 8) {
+                TextField("歌名、歌手或电台", text: $query)
+                    .focused($focused)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+                    .onSubmit { runSearch() }
+                if !query.isEmpty {
+                    Button { query = "" } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(SX.ink.opacity(0.4))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("清除")
+                }
+            }
+            .padding(12)
+            .background(SX.paper, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            if !plugins.history.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(plugins.history, id: \.self) { item in
+                            Button(item) {
+                                query = item
+                                runSearch()
+                            }
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .foregroundStyle(SX.ink)
+                            .background(SX.paper, in: Capsule())
+                            .overlay(Capsule().strokeBorder(SX.ink.opacity(0.18), lineWidth: 1))
+                        }
+                    }
+                }
+            }
             Button(plugins.busy == "正在搜…" ? "正在搜…" : "搜索") { runSearch() }
                 .sxGlassButton()
                 .disabled(plugins.busy != nil || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -81,6 +115,7 @@ struct PluginSearchView: View {
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
+                    allTab
                     ForEach(enabled) { record in
                         pluginTab(record)
                     }
@@ -90,8 +125,24 @@ struct PluginSearchView: View {
         }
     }
 
+    private var allTab: some View {
+        let on = showingAll
+        return Button { selected = "" } label: {
+            Text("全部")
+                .font(.footnote.weight(.semibold))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(on ? SX.ink : Color.white, in: Capsule())
+                .foregroundStyle(on ? Color.white : SX.ink)
+                .overlay(Capsule().strokeBorder(SX.ink.opacity(on ? 0 : 0.2), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("全部插件")
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
     private func pluginTab(_ record: PluginRecord) -> some View {
-        let on = currentID == record.id
+        let on = !showingAll && currentID == record.id
         let loading = plugins.pages[record.id]?.loading == true
         return Button { selected = record.id } label: {
             HStack(spacing: 6) {
@@ -116,7 +167,30 @@ struct PluginSearchView: View {
 
     @ViewBuilder
     private var results: some View {
-        if let record = enabled.first(where: { $0.id == currentID }) {
+        let shown = showingAll ? enabled : enabled.filter { $0.id == currentID }
+        if shown.isEmpty {
+            Text("输入歌名，搜已打开的插件。")
+                .font(.footnote)
+                .foregroundStyle(SX.ink.opacity(0.7))
+        } else if plugins.pages.isEmpty {
+            Text("输入歌名，搜已打开的插件。键盘上的搜索也会开始。")
+                .font(.footnote)
+                .foregroundStyle(SX.ink.opacity(0.7))
+        } else {
+            ForEach(shown) { record in
+                pluginBlock(record)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func pluginBlock(_ record: PluginRecord) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if showingAll {
+                Text(record.name)
+                    .font(.headline)
+                    .foregroundStyle(SX.ink)
+            }
             if let page = plugins.pages[record.id] {
                 if page.loading {
                     HStack(spacing: 8) {
@@ -125,7 +199,6 @@ struct PluginSearchView: View {
                             .font(.footnote)
                             .foregroundStyle(SX.ink.opacity(0.7))
                     }
-                    .padding(.top, 4)
                 } else if page.tracks.isEmpty && page.playlists.isEmpty {
                     Text(PluginMessages.userFacing(page.message ?? "没有结果。", plugin: record.name))
                         .font(.footnote)
@@ -137,6 +210,11 @@ struct PluginSearchView: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(SX.ink)
                 } else {
+                    if let message = page.message, !page.tracks.isEmpty {
+                        Text(PluginMessages.userFacing(message, plugin: record.name))
+                            .font(.caption)
+                            .foregroundStyle(SX.ink.opacity(0.65))
+                    }
                     ForEach(page.tracks) { song in
                         songRow(song, record: record)
                     }
@@ -147,13 +225,18 @@ struct PluginSearchView: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(SX.ink)
                     }
+                    if page.more || page.loadingMore {
+                        Button(page.loadingMore ? "正在加载…" : "再看看") {
+                            Task { await plugins.loadMore(record) }
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(SX.ink)
+                        .disabled(page.loadingMore)
+                    }
                 }
-            } else {
-                Text("输入歌名，搜已打开的插件。")
-                    .font(.footnote)
-                    .foregroundStyle(SX.ink.opacity(0.7))
             }
         }
+        .padding(.top, 4)
     }
 
     private func songRow(_ song: PluginSong, record: PluginRecord) -> some View {
@@ -183,10 +266,7 @@ struct PluginSearchView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityLabel("播放 \(song.name)，\(song.artist)")
             Button { save(song, record: record) } label: {
-                Image(systemName: "square.and.arrow.down")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(SX.ink)
-                    .frame(width: 36, height: 36)
+                saveMark(song, record: record)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("保存 \(song.name)")
@@ -196,9 +276,32 @@ struct PluginSearchView: View {
 
     private var enabled: [PluginRecord] { plugins.records.filter(\.enabled) }
 
+    private var showingAll: Bool { selected.isEmpty || !enabled.contains(where: { $0.id == selected }) }
+
     private var currentID: String {
         if enabled.contains(where: { $0.id == selected }) { return selected }
         return enabled.first?.id ?? ""
+    }
+
+    @ViewBuilder
+    private func saveMark(_ song: PluginSong, record: PluginRecord) -> some View {
+        let key = "plugin:\(record.id):\(song.id)"
+        if plugins.savingKey == key {
+            if let progress = plugins.saveProgress, progress > 0 {
+                ProgressView(value: progress)
+                    .tint(SX.ink)
+                    .frame(width: 36, height: 36)
+            } else {
+                ProgressView()
+                    .tint(SX.ink)
+                    .frame(width: 36, height: 36)
+            }
+        } else {
+            Image(systemName: "square.and.arrow.down")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(SX.ink)
+                .frame(width: 36, height: 36)
+        }
     }
 
     private func runSearch() {

@@ -22,13 +22,13 @@ GitHub 仓库会先找最新 Release 里的通用 zip（跳过带 darwin、windo
 
 | 函数 | 声匣会怎么用 |
 | --- | --- |
-| `search({query, kind, offset})` | 底部「搜索」里调用。`kind` 用 `"tracks"`。读返回里的 `tracks`，没有再看 `shows` 和 `playlists`。封面认 `cover`、`artwork`、`pic`、`picUrl`，也会看 `album` 里的同名字段。 |
-| `stream({id, quality})` | 播放和保存。先试用户在设置里填的音质，再按 standard、high、128、320、flac、higher、exhigh、lossless、hires、low 往下试，直到有 `url`。 |
+| `search({query, kind, offset})` | 底部「搜索」里调用。`kind` 用 `"tracks"`。第一次 `offset` 是 0；用户点「再看看」时用已经拿到的曲目数再调一次。读返回里的 `tracks`，没有再看 `shows` 和 `playlists`。`more` 或 `hasMore` 为真才显示「再看看」。封面认 `cover`、`artwork`、`pic`、`picUrl`、`image`、`imageUrl`，也会看 `album` 里的同名字段。地址里的 `{size}` 会换成 `200`。 |
+| `stream({id, quality})` | 播放和保存。先试用户在设置里填的音质，再按 standard、high、128、320、flac、higher、exhigh、lossless、hires、low 往下试，直到有 `url`。某一档失败时，提示里用中文写出这一档的名字。插件声明不支持、或要 ffmpeg 时，不再往下试。 |
 | `lyrics({id})` | 有 `lrc` 就用。否则把 `lines[].text` 拼成文本，放在播放页的更多菜单里。 |
 | `playlist({id})` | 导入歌单。最多保存 12 首到一个新的声匣歌单。 |
 | `home()` | 插件页的「首页」。用来给没有登录就搜不了、但首页有公开内容的插件。 |
 
-`stream` 要返回 `{url, type, quality, headers}`。`headers` 会交给播放器和下载。曲目的 `duration` 按毫秒理解。
+`stream` 要返回 `{url, type, quality, headers}`。`headers` 会交给播放器和下载。没有 User-Agent 时声匣补一条。域名是哔哩哔哩或网易云、且没有 Referer 时，补上对应的来源页。`URLSearchParams` 可以传入查询字符串、`[[键, 值]]` 或普通对象；原生实现做不到时，声匣换上自己的。曲目的 `duration` 按毫秒理解。保存时同一 `plugin:<安装 id>:<曲目 id>` 不会再存一份，封面能下到就写在音频旁边。
 
 保存进资料库时，显示名走原来的 10 字规则，只作用于新保存的那一条。文件名仍用完整标题。已经在资料库里的音轨不会因为装了插件被改名。
 

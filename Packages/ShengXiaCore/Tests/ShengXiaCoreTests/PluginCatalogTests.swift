@@ -54,7 +54,7 @@ final class PluginCatalogTests: XCTestCase {
             let json = try await engine.call(
                 "search",
                 json: #"{"query":"晴天","kind":"tracks","offset":0}"#,
-                timeout: 18
+                timeout: 24
             )
             if PluginMessages.isJunk(json) {
                 return finish(item, tracks: 0, raw: json, emptyValid: false, note: "结果文本无法阅读")
@@ -63,7 +63,8 @@ final class PluginCatalogTests: XCTestCase {
             if count < 0 {
                 return finish(item, tracks: 0, raw: "返回的不是搜索结果", emptyValid: false, note: String(json.prefix(160)))
             }
-            return finish(item, tracks: count, raw: nil, emptyValid: true, note: Self.firstName(json))
+            let streamNote = await Self.probeStream(engine, json: json)
+            return finish(item, tracks: count, raw: nil, emptyValid: true, note: Self.firstName(json) + (streamNote.isEmpty ? "" : "｜\(streamNote)"))
         } catch {
             let raw = Self.plain(error)
             return finish(item, tracks: 0, raw: raw, emptyValid: false, note: raw)
@@ -143,8 +144,76 @@ final class PluginCatalogTests: XCTestCase {
     }
 
     private static func load(_ repo: String) async throws -> Loaded {
-        if let release = try? await release(repo) { return release }
-        return try await source(repo)
+        do {
+            return try await release(repo)
+        } catch {
+            let releaseError = (error as? LocalizedError)?.errorDescription ?? "Release 没有下到"
+            do {
+                return try await source(repo)
+            } catch {
+                let sourceError = (error as? LocalizedError)?.errorDescription ?? "源码没有下到"
+                throw ProbeFailure("\(repo) 没有装上。Release：\(releaseError)。源码：\(sourceError)")
+            }
+        }
+    }
+
+    private static func probeStream(_ engine: PluginEngine, json: String) async -> String {
+        guard let songID = firstID(json), !songID.isEmpty else { return "" }
+        let payload: String
+        if let data = try? JSONSerialization.data(withJSONObject: ["id": songID, "quality": "standard"]),
+           let text = String(data: data, encoding: .utf8) {
+            payload = text
+        } else {
+            return "播放请求组不起来"
+        }
+        do {
+            let streamed = try await engine.call("stream", json: payload, timeout: 16)
+            return await audioStatus(streamed)
+        } catch {
+            return "播放：\(plain(error))"
+        }
+    }
+
+    private static func firstID(_ json: String) -> String? {
+        guard let data = json.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let rows = (object["tracks"] as? [[String: Any]]) ?? (object["shows"] as? [[String: Any]]) ?? []
+        guard let id = rows.first?["id"] else { return nil }
+        if let text = id as? String, !text.isEmpty { return text }
+        if let number = id as? NSNumber { return number.stringValue }
+        return nil
+    }
+
+    private static func audioStatus(_ json: String) async -> String {
+        guard let data = json.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let urlString = object["url"] as? String,
+              let url = URL(string: urlString) else { return "播放结果没有地址" }
+        var headers: [String: String] = [:]
+        if let raw = object["headers"] as? [String: Any] {
+            for (key, value) in raw {
+                let text = String(describing: value)
+                if !text.isEmpty && text != "undefined" && text != "null" { headers[key] = text }
+            }
+        }
+        var request = URLRequest(url: url, timeoutInterval: 12)
+        request.setValue("bytes=0-1", forHTTPHeaderField: "Range")
+        for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
+        if request.value(forHTTPHeaderField: "User-Agent") == nil {
+            request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+        }
+        let host = url.host?.lowercased() ?? ""
+        if request.value(forHTTPHeaderField: "Referer") == nil,
+           host.contains("bilibili") || host.contains("bilivideo") || host.contains("hdslb") {
+            request.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
+        }
+        let referer = request.value(forHTTPHeaderField: "Referer") ?? "无"
+        do {
+            let (status, type) = try await HeaderPeek.peek(request)
+            return "\(status) \(type) \(host) Referer=\(referer)"
+        } catch {
+            return "地址没连上 \(host) Referer=\(referer) \((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)"
+        }
     }
 
     private static func release(_ repo: String) async throws -> Loaded {
@@ -288,7 +357,42 @@ final class PluginCatalogTests: XCTestCase {
         request.setValue("ShengXia", forHTTPHeaderField: "User-Agent")
         let (body, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(status) else { throw ProbeFailure("下载失败（\(status)）") }
+        guard (200..<300).contains(status) else { throw ProbeFailure("插件包下载失败（\(status)）") }
         return body
+    }
+}
+
+private final class HeaderPeek: NSObject, URLSessionDataDelegate {
+    private var continuation: CheckedContinuation<(Int, String), Error>?
+
+    static func peek(_ request: URLRequest) async throws -> (Int, String) {
+        let probe = HeaderPeek()
+        let session = URLSession(configuration: .ephemeral, delegate: probe, delegateQueue: nil)
+        return try await withCheckedThrowingContinuation { continuation in
+            probe.continuation = continuation
+            session.dataTask(with: request).resume()
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        let http = response as? HTTPURLResponse
+        let status = http?.statusCode ?? 0
+        let type = http?.value(forHTTPHeaderField: "Content-Type") ?? ""
+        continuation?.resume(returning: (status, type))
+        continuation = nil
+        completionHandler(.cancel)
+        session.invalidateAndCancel()
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let continuation else { return }
+        let message = (error as NSError?)?.localizedDescription ?? "没有响应头"
+        continuation.resume(throwing: NSError(domain: "shengxia.probe", code: 1, userInfo: [NSLocalizedDescriptionKey: message]))
+        self.continuation = nil
     }
 }

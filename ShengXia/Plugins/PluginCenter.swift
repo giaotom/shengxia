@@ -120,6 +120,9 @@ struct PluginSearchPage: Equatable, Sendable {
     var playlists: [PluginSong] = []
     var message: String?
     var loading: Bool = false
+    var loadingMore: Bool = false
+    var more: Bool = false
+    var offset: Int = 0
 }
 
 struct PluginCatalogItem: Identifiable {
@@ -133,13 +136,13 @@ struct PluginCatalogItem: Identifiable {
 enum PluginCatalog {
     static let verified: [PluginCatalogItem] = [
         .init(repo: "hubandad/mygo-music-netease", name: "网易云音乐", note: "匿名搜索可用。原唱有时会要登录，同一次结果里的公开版本能拿到 mp3。"),
-        .init(repo: "AkinoKaede/mygo-music-netease-cloud-music", name: "网易云音乐（另一只）", note: "仓库本身是 TypeScript，声匣会下 GitHub Release 里编好的包。和上一只 id 相同，会分开安装。"),
+        .init(repo: "AkinoKaede/mygo-music-netease-cloud-music", name: "网易云音乐（另一只）", note: "仓库本身是 TypeScript，声匣会下 GitHub Release 里编好的包。搜索参数现在会带上。和上一只 id 相同，会分开安装。"),
         .init(repo: "dddaniel1/mygo-plugin-qqmusic", name: "QQ 音乐", note: "《晴天》在未登录时拿到了 mp3。超出账号权限时，插件自己会变成 60 秒试听。"),
         .init(repo: "Lorpaves/mygo-music-qqmusic", name: "QQ 音乐（另一只）", note: "有的歌要登录。匿名时《晴天（超盛大弦乐）》能播。"),
         .init(repo: "dddaniel1/mygo-plugin-kugou", name: "酷狗", note: "第一条常要求登录，后面的公开版本能拿到 mp3。"),
         .init(repo: "bitbyte404/mygo-music-kugou-lite", name: "酷狗概念版", note: "公开版本能播。设置里的每日 VIP 是插件自己去问酷狗，声匣不加额外权限。"),
         .init(repo: "amqsy/mygo-music-bodian", name: "波点", note: "前几条可能被拒绝，同一次搜索里靠后的公开版本能播。"),
-        .init(repo: "GentleM4dman/mygo-music-bilibili", name: "哔哩哔哩", note: "标准音质是直接的 m4a。需要 ffmpeg 的音质不会播，声匣不启动外部程序。"),
+        .init(repo: "GentleM4dman/mygo-music-bilibili", name: "哔哩哔哩", note: "标准音质是直接的 m4a，播放会带上 Referer 和 User-Agent。需要 ffmpeg 的音质不会播，声匣不启动外部程序。"),
         .init(repo: "popeyelau/mygo-queyue", name: "雀乐", note: "搜索要登录。没登录时，首页每日推荐可以播。"),
         .init(repo: "djyde/mygo-lizhi", name: "李志", note: "不用登录。曲目来自公开的歌曲仓库。"),
         .init(repo: "GYRYEZ/mygo-music-roamdial", name: "RoamDial", note: "电台，不是曲库。搜索电台名可以拿到直播流。")
@@ -155,6 +158,10 @@ final class PluginCenter: ObservableObject {
     @Published var busy: String?
     @Published var installProgress: Double?
     @Published var logs: [PluginCallLog] = []
+    @Published var history: [String] = []
+    @Published var lastQuery = ""
+    @Published var savingKey: String?
+    @Published var saveProgress: Double?
     @Published var prompt: String?
     @Published var webJob: WebJob?
 
@@ -168,6 +175,7 @@ final class PluginCenter: ObservableObject {
         self.library = library
         self.player = player
         records = (try? Self.loadIndex()) ?? []
+        history = UserDefaults.standard.stringArray(forKey: Self.historyKey) ?? []
     }
 
     func install(from raw: String) async {
@@ -279,6 +287,8 @@ final class PluginCenter: ObservableObject {
             return
         }
         searchNotice = nil
+        lastQuery = text
+        rememberQuery(text)
         var seeded: [String: PluginSearchPage] = [:]
         for record in enabled {
             seeded[record.id] = PluginSearchPage(loading: true)
@@ -414,33 +424,47 @@ final class PluginCenter: ObservableObject {
     func save(_ song: PluginSong, on record: PluginRecord, fromSearch: Bool = false) async {
         let key = Self.sourceKey(record, song)
         if library.tracks.contains(where: { $0.sourceKey == key }) {
-            publish("「\(DisplayTitle.shortened(song.name))」已经在资料库里。", fromSearch: fromSearch)
+            publish("「\(DisplayTitle.shortened(song.name))」已经在资料库里，没有再存一份。", fromSearch: fromSearch)
             return
         }
+        guard savingKey == nil else {
+            publish("正在保存另一首，稍等一下。", fromSearch: fromSearch)
+            return
+        }
+        savingKey = key
+        saveProgress = 0
         busy = "正在保存 \(song.name)…"
-        defer { busy = nil }
+        defer {
+            busy = nil
+            savingKey = nil
+            saveProgress = nil
+        }
         do {
             let engine = try engine(for: record)
             let stream = try await stream(engine: engine, record: record, id: song.id, preferred: record.values["quality"])
             guard let url = URL(string: stream.url) else { throw PluginInstallError.message("播放地址打不开") }
             let file = try library.reserveAudioFile(title: song.name, extension: stream.fileExtension)
-            var request = URLRequest(url: url)
+            var request = URLRequest(url: url, timeoutInterval: 60)
             stream.headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }
-            let (data, response) = try await URLSession.shared.data(for: request)
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            guard (200..<400).contains(status), !data.isEmpty else {
-                throw PluginInstallError.message("下载没有成功（\(status)）")
+            let download = PluginDownload()
+            download.onProgress = { [weak self] fraction in
+                Task { @MainActor in self?.saveProgress = fraction }
+            }
+            let (data, type) = try await download.fetch(request)
+            guard Self.looksLikeAudio(data, type: type) else {
+                throw PluginInstallError.message("下到的不是音频。")
             }
             try data.write(to: file, options: .atomic)
             if let lyrics = await lyrics(engine: engine, record: record, id: song.id) {
                 let sidecar = file.deletingPathExtension().appendingPathExtension("lrc")
                 try? lyrics.write(to: sidecar, atomically: true, encoding: .utf8)
             }
+            let cover = await Self.coverFile(song.coverURL, headers: stream.headers, beside: file)
             _ = try await library.commit(
                 audioURL: file,
-                coverURL: nil,
+                coverURL: cover,
                 title: DisplayTitle.shortened(song.name),
-                artist: song.artist,
+                artist: song.artist.isEmpty ? "未知歌手" : song.artist,
                 sourceName: record.name,
                 sourceURL: song.pageURL ?? stream.url,
                 formatLabel: stream.format,
@@ -499,23 +523,49 @@ final class PluginCenter: ObservableObject {
         webJob = nil
     }
 
-    private func page(for record: PluginRecord, query: String) async -> (String, PluginSearchPage) {
+    func loadMore(_ record: PluginRecord) async {
+        let text = lastQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, var current = pages[record.id], current.more, !current.loading, !current.loadingMore else { return }
+        current.loadingMore = true
+        pages[record.id] = current
+        let (_, next) = await page(for: record, query: text, offset: current.tracks.count)
+        var merged = pages[record.id] ?? current
+        merged.loadingMore = false
+        if next.tracks.isEmpty && next.playlists.isEmpty {
+            merged.more = false
+            if let message = next.message, !message.contains("没有结果") {
+                merged.message = message
+            }
+        } else {
+            let known = Set(merged.tracks.map(\.id))
+            merged.tracks.append(contentsOf: next.tracks.filter { !known.contains($0.id) })
+            merged.playlists.append(contentsOf: next.playlists.filter { !merged.playlists.contains($0) })
+            merged.more = next.more
+            merged.offset = current.tracks.count
+            merged.message = nil
+        }
+        pages[record.id] = merged
+    }
+
+    private func page(for record: PluginRecord, query: String, offset: Int = 0) async -> (String, PluginSearchPage) {
         do {
             let engine = try engine(for: record)
             guard engine.exports().contains("search") else {
                 return (record.id, PluginSearchPage(message: PluginMessages.userFacing("没有搜索。可以试首页。", plugin: record.name)))
             }
-            let payload = PluginJSON.text(["query": query, "kind": "tracks", "offset": 0])
+            let payload = PluginJSON.text(["query": query, "kind": "tracks", "offset": offset])
             let json = try await traced(record, engine, "search", json: payload, timeout: 30, query: query)
             var tracks = PluginJSON.songs(in: json, key: "tracks")
             if tracks.isEmpty {
                 tracks = PluginJSON.songs(in: json, key: "shows")
             }
             let playlists = PluginJSON.songs(in: json, key: "playlists")
+            let more = PluginJSON.hasMore(json)
             if tracks.isEmpty && playlists.isEmpty {
-                return (record.id, PluginSearchPage(message: PluginMessages.userFacing("没有结果。", plugin: record.name)))
+                let empty = offset > 0 ? "没有更多了。" : "没有结果。"
+                return (record.id, PluginSearchPage(message: PluginMessages.userFacing(empty, plugin: record.name), offset: offset))
             }
-            return (record.id, PluginSearchPage(tracks: tracks, playlists: playlists))
+            return (record.id, PluginSearchPage(tracks: tracks, playlists: playlists, more: more, offset: offset))
         } catch {
             let message: String
             if let error = error as? PluginCallError, case .timeout = error {
@@ -715,15 +765,85 @@ final class PluginCenter: ObservableObject {
             order.insert(preferred, at: 0)
         }
         var last = "没有拿到播放地址"
+        var tried: [String] = []
         for quality in order {
+            let name = Self.qualityName(quality)
             do {
                 let json = try await traced(record, engine, "stream", json: PluginJSON.text(["id": id, "quality": quality]), timeout: 25)
                 if let stream = RemoteStream(json: json) { return stream }
+                tried.append(name)
+                last = "「\(name)」这一档没有播放地址，换下一档。"
             } catch {
-                last = Self.plain(error)
+                tried.append(name)
+                last = "「\(name)」没有播成：\(Self.spoken(error, plugin: record.name))"
+                if Self.stopsQualityFallback(error) { break }
             }
         }
-        throw PluginInstallError.message(last)
+        let list = tried.joined(separator: "、")
+        throw PluginInstallError.message(list.isEmpty ? last : "试过\(list)。\(last)")
+    }
+
+    private static func qualityName(_ quality: String) -> String {
+        switch quality {
+        case "standard": return "标准"
+        case "high", "higher": return "较高"
+        case "exhigh": return "极高"
+        case "lossless", "flac": return "无损"
+        case "hires": return "Hi-Res"
+        case "low": return "流畅"
+        case "128": return "128"
+        case "320": return "320"
+        default: return quality
+        }
+    }
+
+    private static func stopsQualityFallback(_ error: Error) -> Bool {
+        guard let error = error as? PluginCallError, case .failed(_, let code) = error else { return false }
+        return code == "unsupported" || code == "noFFmpeg" || code == "setup" || code == "brokenFFmpeg"
+    }
+
+    private static let historyKey = "shengxia.search.history"
+
+    private func rememberQuery(_ text: String) {
+        var next = history.filter { $0 != text }
+        next.insert(text, at: 0)
+        if next.count > 8 { next = Array(next.prefix(8)) }
+        history = next
+        UserDefaults.standard.set(next, forKey: Self.historyKey)
+    }
+
+    private static func looksLikeAudio(_ data: Data, type: String) -> Bool {
+        let lower = type.lowercased()
+        if lower.contains("text/html") || lower.contains("application/json") || lower.contains("text/plain") { return false }
+        return data.count >= 128
+    }
+
+    private static func coverFile(_ raw: String?, headers: [String: String], beside audio: URL) async -> URL? {
+        guard let raw, let link = URL(string: raw), link.scheme == "https" || link.scheme == "http" else { return nil }
+        var request = URLRequest(url: link, timeoutInterval: 15)
+        headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }
+        if request.value(forHTTPHeaderField: "User-Agent") == nil {
+            request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        }
+        guard let (data, type) = try? await PluginDownload().fetch(request), data.count > 32 else { return nil }
+        if type.lowercased().contains("text/html") || type.lowercased().contains("application/json") { return nil }
+        let bytes: Data
+        let ext: String
+        if let image = UIImage(data: data), let jpeg = image.jpegData(compressionQuality: 0.86) {
+            bytes = jpeg
+            ext = "jpg"
+        } else {
+            bytes = data
+            let rawExt = link.pathExtension.lowercased()
+            ext = ["jpg", "jpeg", "png", "webp"].contains(rawExt) ? rawExt : "jpg"
+        }
+        let dest = audio.deletingPathExtension().appendingPathExtension(ext)
+        do {
+            try bytes.write(to: dest, options: .atomic)
+            return dest
+        } catch {
+            return nil
+        }
     }
 
     private func lyrics(engine: PluginEngine, record: PluginRecord, id: String) async -> String? {
@@ -842,11 +962,32 @@ private struct RemoteStream {
         } else {
             format = type.isEmpty ? "m4a" : type
         }
-        if let raw = object["headers"] as? [String: Any] {
-            headers = raw.mapValues { String(describing: $0) }
-        } else {
-            headers = [:]
+        headers = Self.playbackHeaders(url: url, raw: object["headers"] as? [String: Any])
+    }
+
+    private static func playbackHeaders(url: String, raw: [String: Any]?) -> [String: String] {
+        var headers: [String: String] = [:]
+        if let raw {
+            for (key, value) in raw {
+                let text = String(describing: value)
+                if text.isEmpty || text == "undefined" || text == "null" || text == "[object Object]" { continue }
+                headers[key] = text
+            }
         }
+        func contains(_ name: String) -> Bool {
+            headers.keys.contains { $0.caseInsensitiveCompare(name) == .orderedSame }
+        }
+        if !contains("User-Agent") {
+            headers["User-Agent"] = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+        }
+        if !contains("Referer"), let host = URL(string: url)?.host?.lowercased() {
+            if host.contains("bilibili") || host.contains("bilivideo") || host.contains("hdslb") {
+                headers["Referer"] = "https://www.bilibili.com/"
+            } else if host.contains("music.163.com") || host.contains("126.net") {
+                headers["Referer"] = "https://music.163.com/"
+            }
+        }
+        return headers
     }
 }
 
@@ -906,13 +1047,22 @@ private enum PluginJSON {
     }
 
     private static func cover(of object: [String: Any]) -> String? {
-        if let direct = httpString(object, keys: ["cover", "artwork", "pic", "picUrl", "coverUrl", "image"]) {
-            return direct
+        let keys = ["cover", "artwork", "pic", "picUrl", "coverUrl", "image", "imageUrl"]
+        if let direct = httpString(object, keys: keys) {
+            return direct.replacingOccurrences(of: "{size}", with: "200")
         }
-        if let album = object["album"] as? [String: Any] {
-            return httpString(album, keys: ["cover", "artwork", "pic", "picUrl", "coverUrl", "image"])
+        if let album = object["album"] as? [String: Any], let nested = httpString(album, keys: keys) {
+            return nested.replacingOccurrences(of: "{size}", with: "200")
         }
         return nil
+    }
+
+    static func hasMore(_ json: String) -> Bool {
+        guard let data = json.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        if let flag = object["more"] as? Bool { return flag }
+        if let flag = object["hasMore"] as? Bool { return flag }
+        return false
     }
 
     private static func httpString(_ object: [String: Any], keys: [String]) -> String? {
@@ -1128,12 +1278,20 @@ private enum PluginFetcher {
 
 private final class PluginDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     var onProgress: (@Sendable (Double) -> Void)?
-    private var continuation: CheckedContinuation<Data, Error>?
-    private var result: Result<Data, Error>?
+    private var continuation: CheckedContinuation<(Data, String), Error>?
+    private var result: Result<(Data, String), Error>?
 
     func fetch(_ url: URL) async throws -> Data {
         var request = URLRequest(url: url)
         request.setValue("shengxia", forHTTPHeaderField: "User-Agent")
+        return try await fetch(request).0
+    }
+
+    func fetch(_ request: URLRequest) async throws -> (Data, String) {
+        var request = request
+        if request.value(forHTTPHeaderField: "User-Agent") == nil {
+            request.setValue("shengxia", forHTTPHeaderField: "User-Agent")
+        }
         let session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
         return try await withCheckedThrowingContinuation { continuation in
             self.continuation = continuation
@@ -1153,13 +1311,15 @@ private final class PluginDownload: NSObject, URLSessionDownloadDelegate, @unche
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
+        let http = downloadTask.response as? HTTPURLResponse
+        let status = http?.statusCode ?? 0
         guard (200..<300).contains(status) else {
             result = .failure(PluginInstallError.message("下载失败（\(status)）"))
             return
         }
+        let type = http?.value(forHTTPHeaderField: "Content-Type") ?? ""
         do {
-            result = .success(try Data(contentsOf: location))
+            result = .success((try Data(contentsOf: location), type))
         } catch {
             result = .failure(error)
         }

@@ -137,6 +137,26 @@ final class PluginRuntimeTests: XCTestCase {
         XCTAssertTrue(json.contains("function"))
     }
 
+    func testQueryStringKeepsPairsAndObjects() async throws {
+        let engine = try makeEngine(files: [
+            "index.js": """
+            export function search() {
+              const pairs = new URLSearchParams([["s", "晴天"], ["type", "1"]]);
+              const body = new URLSearchParams({ params: "abc" }).toString();
+              const url = new URL("https://music.126.net/a.jpg?param=1&x=2");
+              url.searchParams.delete("param");
+              return { tracks: [{ id: "1", name: pairs.get("s") + "|" + pairs.toString() + "|" + body + "|" + url.search }] };
+            }
+            """
+        ], network: [])
+        let json = try await engine.call("search")
+        XCTAssertTrue(json.contains("晴天"), json)
+        XCTAssertTrue(json.contains("s="), json)
+        XCTAssertTrue(json.contains("type=1"), json)
+        XCTAssertTrue(json.contains("params=abc"), json)
+        XCTAssertFalse(json.contains("param=1"), json)
+    }
+
     func testDefaultExportSearchIsFound() async throws {
         let engine = try makeEngine(files: [
             "index.js": """
